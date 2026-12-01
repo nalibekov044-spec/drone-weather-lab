@@ -3443,3 +3443,160 @@ select {
   margin: 0;
   overflow-wrap: anywhere
 }
+
+/* 0.97: the run state stays visible below the tabs on narrow screens. */
+.activity-strip.below-tabs {
+  display: flex;
+  justify-content: flex-end;
+  margin: 2px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 11px
+}
+
+.activity-strip.below-tabs>span {
+  display: none
+}
+
+/* 0.97: the charge bar no longer makes its tile taller than the others. */
+.app-shell .power-strip>div {
+  position: relative
+}
+
+.app-shell .power-strip progress {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 3px;
+  width: auto;
+  margin: 0
+}
+
+/* 0.97: undo, redo and the count of changed settings. */
+.v97-history {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 6px;
+  align-items: center
+}
+
+.v97-history output {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap
+}
+
+.control.v97-changed>span::after {
+  content: " •";
+  color: var(--accent)
+}
+
+/* 0.97: copy buttons on the results. */
+.metric {
+  position: relative
+}
+
+.v97-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 2px 6px;
+  font-size: 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+  opacity: 0;
+  cursor: pointer
+}
+
+.metric:hover .v97-copy,
+.v97-copy:focus-visible {
+  opacity: 1
+}
+
+/* 0.97: saved places. */
+.weather-fetch .v97-places {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  flex-wrap: wrap
+}
+
+.weather-fetch .v97-places #v97DeletePlace {
+  grid-column: 1 / -1
+}
+
+/* 0.97: about dialog. */
+.v97-about {
+  max-width: min(560px, calc(100vw - 32px));
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--text);
+  padding: 20px 22px
+}
+
+.v97-about::backdrop {
+  background: rgba(0, 0, 0, .45)
+}
+
+.v97-about h2 {
+  margin: 0 0 8px;
+  font-size: 18px
+}
+
+.v97-about a {
+  color: var(--accent)
+}
+
+/* 0.97: on a phone the five results take two short rows instead of three tall ones. */
+@media (max-width: 600px) {
+  .app-shell .metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px
+  }
+
+  .app-shell .metric {
+    padding: 6px 8px;
+    min-height: 0
+  }
+
+  .app-shell .metric strong {
+    font-size: 17px
+  }
+
+  .app-shell .metric small {
+    display: none
+  }
+
+  .app-shell .metric>span {
+    font-size: 9.5px;
+    letter-spacing: 0
+  }
+}
+
+/* 0.97: one set of warning colours for every verdict line. */
+.cg-status[data-tone="warning"],
+.mission-verdict[data-tone="warning"] {
+  border-left-color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 12%, transparent)
+}
+
+/* 0.97: terrain */
+.v97-terrain { display: grid; gap: 8px; margin-top: 8px; }
+.v97-terrain canvas { width: 100%; max-width: 480px; height: auto; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-2); }
+.v97-terrain #v97TerrainProfile { aspect-ratio: 640 / 170; }
+.v97-credit { font-size: 0.78em; opacity: 0.75; }
+
+/* 0.9.7: component database and Kv card */
+.v97-source { font-size: 0.8em; opacity: 0.8; }
+#v97KvCard .control { max-width: 260px; }
+#v97KvMap { width: 100%; height: auto; aspect-ratio: 880 / 420; }
+.v97-whkg { opacity: 0.75; font-weight: 400; }
+[data-tone="warning"]#thrustRatio, #thrustRatio[data-tone="warning"] { color: var(--warning, #ffcf5a); }
+/* 0.9.7: motor temperature margin */
+.temp-track { height: 4px; border-radius: 2px; background: var(--line, #2a3640); overflow: hidden; margin: 3px 0 4px; }
+.temp-track i { display: block; height: 100%; width: 0; background: var(--accent, #6fd3b0); transition: width .3s; }
+.temp-track i[data-tone="warm"] { background: var(--warning, #ffcf5a); }
+.temp-track i[data-tone="critical"] { background: var(--danger, #ff6b6b); }

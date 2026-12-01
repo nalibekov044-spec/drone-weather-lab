@@ -50,19 +50,35 @@ export const curves = {
   }
 };
 
+// 0.9.7: a discharge curve of your own pack, from the battery tools. It lives only in this browser; a project that
+// names it on another computer falls back to LiPo.
+export function setCustomCurve(points, nominal) {
+  if (!Array.isArray(points) || points.length < 2 || !(nominal > 1 && nominal < 5)) throw Error('curve-invalid');
+  curves.custom = {
+    nominal,
+    points: points.map(([s, v]) => [Number(s), Number(v)])
+  };
+}
+
 // 0.95: typical energy of a whole pack per kilogram (cells, wrap, wires, connector), Wh/kg.
+// 0.97: only real chemistry names; anything else (also "constructor" or "__proto__") falls back to LiPo.
+export function chemistryCurve(name) {
+  return typeof name === "string" && Object.hasOwn(curves, name) ? curves[name] : curves.lipo;
+}
+
 export const packSpecificEnergy = {
+  custom: 165,
   lipo: 165,
   lihv: 180,
   lion: 220,
   lifepo4: 110
 };
 export function packEnergyWh(p) {
-  return Math.max(0, p.capacity) / 1000 * batterySeries(p) * (curves[p.batteryChemistry] || curves.lipo).nominal;
+  return Math.max(0, p.capacity) / 1000 * batterySeries(p) * (chemistryCurve(p.batteryChemistry)).nominal;
 }
 
 export function batterySeries(p) {
-  const nominal = (curves[p.batteryChemistry] || curves.lipo).nominal;
+  const nominal = (chemistryCurve(p.batteryChemistry)).nominal;
   return clamp(Math.round(Number(p.batteryCells) > 0 ? Number(p.batteryCells) : p.voltage / nominal), 1, 16);
 }
 
@@ -81,7 +97,7 @@ export function initialBattery(p) {
 export function openCircuitCellVoltage(soc, chemistry = "lipo") {
   const {
     points
-  } = curves[chemistry] || curves.lipo;
+  } = chemistryCurve(chemistry);
   const s = clamp(soc / 100, 0, 1);
   for (let i = 1; i < points.length; i++) {
     const [x, v] = points[i], [previous, voltage] = points[i - 1];
@@ -91,7 +107,7 @@ export function openCircuitCellVoltage(soc, chemistry = "lipo") {
 }
 
 export function batteryCircuit(p, state = initialBattery(p), requestedPower = 0) {
-  const chemistry = curves[p.batteryChemistry] || curves.lipo;
+  const chemistry = chemistryCurve(p.batteryChemistry);
   const seriesScale = batterySeries(p);
   const capacityAh = p.capacity / 1000 * clamp((p.batteryHealth ?? 100) / 100, 0.1, 1);
   const openVoltage = seriesScale * openCircuitCellVoltage(state.soc, p.batteryChemistry);

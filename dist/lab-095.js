@@ -1,5 +1,9 @@
 // 0.95: weather for a real place and time (Open-Meteo, free, no key) and the battery size that flies longest.
 import {
+  describeError,
+  fetchJson
+} from './errors.js';
+import {
   calculate,
   baseDefaults
 } from './physics.js';
@@ -40,6 +44,22 @@ export const weatherPlaces = [
   ['medeu', 'Medeu', 43.157, 77.059],
   ['astana', 'Astana', 51.169, 71.449]
 ];
+
+// 0.97: places saved by the user are added here by the 0.97 module: id → [id, name, latitude, longitude].
+export const extraPlaces = new Map();
+// 0.97: other modules can change the forecast wind (the terrain does). Each modifier takes the lifted forecast and
+// returns { factor, note }; the factors multiply the wind and the notes go into the summary.
+export const windModifiers = [];
+export const forecastHooks = {
+  reapply: () => false,
+  current: () => null
+};
+
+// 0.97: the last forecast is kept on this device, so without internet the last loaded one can still be used.
+const FORECAST_CACHE = 'dwl-last-forecast';
+export function forecastAgeMinutes(fetchedAt, now = Date.now()) {
+  return Math.max(0, Math.round((now - fetchedAt) / 60000));
+}
 
 export function openMeteoUrl(latitude, longitude) {
   // 0.96.0: wind at 80, 120 and 180 m too, for the wind at the flight height.
@@ -90,6 +110,13 @@ export function hourIndexFor(data, offsetHours, nowMs = Date.now()) {
   return best;
 }
 
+// 0.97: does the forecast data reach the asked hour (within 90 minutes)? An old saved forecast may not.
+export function hourCovered(data, offsetHours, nowMs = Date.now()) {
+  const shift = (data.utc_offset_seconds || 0) * 1000;
+  const target = nowMs + offsetHours * 3600e3 + shift;
+  return data.hourly.time.some(t => Math.abs(Date.parse(t + 'Z') - target) <= 90 * 60e3);
+}
+
 // Flight time against battery capacity when the battery mass follows its energy (the pack's own Wh/kg).
 export function batterySizeCurve(parameters, factors = Array.from({
   length: 23
@@ -126,6 +153,8 @@ export function batterySizeCurve(parameters, factors = Array.from({
     };
   });
 }
+
+let weatherAgeTick = () => {};
 
 export function installLab095(api, h) {
   const {
@@ -197,13 +226,45 @@ export function installLab095(api, h) {
     const fit = (id, v) => Math.min(Number($(id).max), Math.max(Number($(id).min), v));
     let forecast = null,
       pressureRef = null,
-      applyingForecast = false;
+      applyingForecast = false,
+      statusBase = '',
+      lastAgeShown = -1;
+    const ageText = () => {
+      if (!forecast?.fetchedAt) return '';
+      const minutes = forecastAgeMinutes(forecast.fetchedAt);
+      lastAgeShown = minutes;
+      const age = minutes < 1 ? L('loaded just now') : minutes < 120 ? `${L('loaded')} ${fmt(minutes, 0)} ${L('min ago')}` :
+        `${L('loaded')} ${fmt(minutes / 60, 0)} ${L('h ago')}`;
+      const offline = !forecast.offline ? '' : forecast.offlineReason ? `${forecast.offlineReason} ${L('This is the last loaded forecast,')}` :
+        L('No internet: this is the last loaded forecast,');
+      return ` ${offline} ${age}.`.replace('  ', ' ');
+    };
+    weatherAgeTick = () => {
+      if (forecast?.fetchedAt && statusBase && forecastAgeMinutes(forecast.fetchedAt) !== lastAgeShown)
+        $('v95WeatherStatus').textContent = statusBase + ageText();
+    };
     function applyForecast() {
       const height = Math.min(500, Math.max(2, Number($('v96Height').value) || 30));
       const surface = weatherFromOpenMeteo(forecast.data, forecast.index);
       const lifted = liftToFlightHeight(surface, forecastProfile(forecast.data, forecast.index), height, $('v96Terrain')
         .value);
       const v = lifted.values;
+      // 0.97: the terrain (and any other modifier) scales the wind at the flight height.
+      const notes = [];
+      let windFactor = 1;
+      for (const modify of windModifiers) {
+        const m = modify({
+          ...lifted,
+          latitude: forecast.lat,
+          longitude: forecast.lon,
+          height
+        });
+        if (m && Number.isFinite(m.factor) && m.factor > 0) {
+          windFactor *= m.factor;
+          if (m.note) notes.push(m.note);
+        }
+      }
+      v.windSpeed *= windFactor;
       const values = {
         ...v,
         altitude: fit('altitude', Math.round(v.altitude)),
@@ -231,40 +292,120 @@ export function installLab095(api, h) {
         extrapolated: L('above 180 m, extended from the forecast levels'),
         power: L('by the power law from 10 m')
       } [lifted.method];
-      $('v95WeatherStatus').textContent =
-        `${L(forecast.placeName)} · ${lifted.time.replace('T', ' ')} · ${fmt(values.temperature, 1)} °C · ${L('wind at 10 m')} ${fmt(lifted.wind10, 1)} ${L('m/s')}, ${L('at flight height')} (${fmt(height, 0)} ${L('m')}) ${fmt(v.windSpeed, 1)} ${L('m/s')}, ${method} · ${L('gusts to')} ${fmt(lifted.gust, 1)} ${L('m/s')} ${L('at 10 m')} · ${fmt(values.pressureHpa, 0)} ${L('hPa')} · ${L('ground')} ${fmt(lifted.ground, 0)} ${L('m')}, ${L('flight')} ${fmt(values.altitude, 0)} ${L('m')}.`;
+      // 0.97: the wind also in km/h and knots, and how old the forecast is.
+      statusBase =
+        `${L(forecast.placeName)} · ${lifted.time.replace('T', ' ')} · ${fmt(values.temperature, 1)} °C · ${L('wind at 10 m')} ${fmt(lifted.wind10, 1)} ${L('m/s')}, ${L('at flight height')} (${fmt(height, 0)} ${L('m')}) ${fmt(v.windSpeed, 1)} ${L('m/s')} = ${fmt(v.windSpeed * 3.6, 0)} ${L('km/h')} = ${fmt(v.windSpeed * 1.943844, 0)} ${L('kn')}, ${method} · ${L('gusts to')} ${fmt(lifted.gust, 1)} ${L('m/s')} ${L('at 10 m')} · ${fmt(values.pressureHpa, 0)} ${L('hPa')} · ${L('ground')} ${fmt(lifted.ground, 0)} ${L('m')}, ${L('flight')} ${fmt(values.altitude, 0)} ${L('m')}.${notes.length ? ' ' + notes.join(' ') : ''}`;
+      $('v95WeatherStatus').textContent = statusBase + ageText();
     }
     $('v95Fetch').addEventListener('click', async () => {
-      const place = weatherPlaces.find(p => p[0] === $('v95Place').value);
+      const place = weatherPlaces.find(p => p[0] === $('v95Place').value) || extraPlaces.get($('v95Place').value);
       const lat = place ? place[2] : Number($('v95Lat').value),
         lon = place ? place[3] : Number($('v95Lon').value);
       if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) return toast('Check the coordinates');
       const status = $('v95WeatherStatus');
       status.textContent = L('Loading the forecast…');
       $('v95Fetch').disabled = true;
+      // 0.9.7: no internet, a refusal of the service, a changed data format and an error in our own calculation are
+      // told apart. For the first two the last forecast of the same place is used, with the reason in the summary.
+      const useSaved = error => {
+        const reason = error.kind === 'network' ? '' : error.kind === 'http' ? (error.status === 429 ?
+            L('The forecast service is busy (too many requests).') :
+            `${L('The forecast service answered with an error')} (${error.status}).`) :
+          L('The forecast service sent data in an unexpected format.');
+        if (error.kind !== 'network') console.warn('Forecast request failed:', error);
+        let cached = null;
+        try {
+          cached = JSON.parse(localStorage.getItem(FORECAST_CACHE));
+        } catch {}
+        const same = cached?.data && Math.abs(cached.lat - lat) < 0.01 && Math.abs(cached.lon - lon) < 0.01;
+        if (!same || !hourCovered(cached.data, Number($('v95When').value))) {
+          forecast = null;
+          status.textContent = reason ? `${reason} ${L('Try again later.')}` :
+            L('Could not load the forecast. Check the internet connection and try again.');
+          return;
+        }
+        forecast = { data: cached.data, index: hourIndexFor(cached.data, Number($('v95When').value)), placeName: cached.placeName, fetchedAt: cached.fetchedAt, offline: true, offlineReason: reason, lat, lon };
+        try {
+          applyForecast();
+          document.dispatchEvent(new CustomEvent('dwl-forecast'));
+        } catch (applyError) {
+          forecast = null;
+          status.textContent = describeError(applyError, L('The saved forecast could not be applied'));
+        }
+      };
       try {
-        const response = await fetch(openMeteoUrl(lat, lon));
-        if (!response.ok) throw Error('weather-http');
-        const data = await response.json();
+        let data;
+        try {
+          data = await fetchJson(openMeteoUrl(lat, lon));
+          // Every requested hourly series must be there, as long as the time axis; otherwise the service changed.
+          const series = new URL(openMeteoUrl(lat, lon)).searchParams.get('hourly').split(',');
+          const hours = data?.hourly?.time;
+          if (!Array.isArray(hours) || !hours.length || series.some(key => !Array.isArray(data.hourly[key]) || data
+              .hourly[key].length !== hours.length))
+            throw Object.assign(new Error('missing hourly series'), { kind: 'format' });
+        } catch (error) {
+          useSaved(error);
+          return;
+        }
         forecast = {
           data,
           index: hourIndexFor(data, Number($('v95When').value)),
-          placeName: place ? place[1] : 'Coordinates'
+          placeName: place ? place[1] : 'Coordinates',
+          fetchedAt: Date.now(),
+          lat,
+          lon
         };
-        applyForecast();
-      } catch {
-        forecast = null;
-        status.textContent = L('Could not load the forecast. Check the internet connection and try again.');
+        try {
+          applyForecast();
+        } catch (error) {
+          forecast = null;
+          status.textContent = describeError(error, L('The forecast could not be applied'));
+          return;
+        }
+        document.dispatchEvent(new CustomEvent('dwl-forecast'));
+        try {
+          localStorage.setItem(FORECAST_CACHE, JSON.stringify({ data, placeName: forecast.placeName, lat, lon, fetchedAt: forecast.fetchedAt }));
+        } catch {}
       } finally {
         $('v95Fetch').disabled = false;
       }
     });
-    for (const id of ['v96Height', 'v96Terrain']) $(id).addEventListener('change', () => {
+    // 0.97: a new time is taken from the forecast already loaded, without loading it again.
+    $('v95When').addEventListener('change', () => {
       if (!forecast) return;
+      if (!hourCovered(forecast.data, Number($('v95When').value))) {
+        $('v95WeatherStatus').textContent = L('The loaded forecast does not reach this time. Get the forecast again.');
+        return;
+      }
+      forecast.index = hourIndexFor(forecast.data, Number($('v95When').value));
       try {
         applyForecast();
-      } catch {
+      } catch (error) {
+        $('v95WeatherStatus').textContent = describeError(error, L('The forecast could not be applied'));
+      }
+    });
+    forecastHooks.reapply = () => {
+      if (!forecast) return false;
+      applyForecast();
+      return true;
+    };
+    forecastHooks.current = () => forecast && {
+      lat: forecast.lat,
+      lon: forecast.lon,
+      height: Math.min(500, Math.max(2, Number($('v96Height').value) || 30)),
+      direction: getParameters().windDirection
+    };
+    for (const id of ['v96Height', 'v96Terrain']) $(id).addEventListener('change', () => {
+      if (!forecast) return;
+      const height = Number($('v96Height').value);
+      if (!(height >= 2 && height <= 500)) {
         $('v95WeatherStatus').textContent = L('Check the flight height: from 2 to 500 m.');
+        return;
+      }
+      try {
+        applyForecast();
+      } catch (error) {
+        $('v95WeatherStatus').textContent = describeError(error, L('The forecast could not be applied'));
       }
     });
     // Moving the altitude by hand after a forecast: the pressure follows (standard lapse rate), unless the
@@ -357,6 +498,7 @@ export function installLab095(api, h) {
     lastRender = 0;
   return {
     tick(now, state) {
+      weatherAgeTick();
       if (state.activeView !== 'batteries') {
         shown = '';
         return;

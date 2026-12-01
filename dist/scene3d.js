@@ -5,8 +5,12 @@ import {
   GPUScene
 } from "./gpu-scene.js";
 import {
-  t
+  t,
+  getLanguage
 } from "./i18n.js";
+import {
+  windFromText
+} from "./compass.js";
 import {
   rotorPositions
 } from "./physics.js";
@@ -203,8 +207,13 @@ export class DroneScene3D {
     this.mode = mode;
     try {
       this.gpu = new GPUScene(canvas);
-    } catch {
+    } catch (error) {
+      // 0.9.7: WebGL draws on its own canvas, so this 2D canvas still works; the reason is logged and shown on hover.
       this.gpu = null;
+      this.gpuError = error?.message || 'WebGL unavailable';
+      console.warn('3D view without WebGL:', error);
+      canvas.dataset.renderer = '2d';
+      canvas.title = `WebGL: ${this.gpuError}. 2D drawing is used.`;
     }
     this.camera = {
       yaw: mode === "airflow" ? -0.82 : -0.72,
@@ -723,6 +732,10 @@ export class DroneScene3D {
     ctx.fillText(t(
       `Высота ${this.quantity?.(state.z, "m") || `${format(state.z, 1)} м`} · Наклон ${format(result.tilt, 1)}°`
     ), 18, 24);
+    // 0.97: the wind with its compass point, written directly in the page language.
+    const windSpeed = state.windNow ?? parameters.windSpeed;
+    ctx.fillText(t(windFromText(this.quantity?.(windSpeed, "speed", 1) || `${format(windSpeed, 1)} м/с`,
+      parameters.windDirection, getLanguage())), 18, 42);
   }
 
   drawForces(ctx, basis, origin, parameters, result, state, format) {
@@ -758,7 +771,7 @@ export class DroneScene3D {
     const direction = vector.map(v => v / speed);
     const motion = Math.min(4, speed * 0.14),
       tailLength = Math.min(0.45, 0.08 + speed * 0.016);
-    const count = this.pixelRatio === 1 ? 140 : 240;
+    const count = this.pixelRatio < 1 ? 70 : this.pixelRatio === 1 ? 140 : 240;
     for (let i = 0; i < count; i++) {
       const p = this.windParticles[i].position;
       for (let axis = 0; axis < 3; axis++) {

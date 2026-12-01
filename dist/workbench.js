@@ -10,6 +10,10 @@ import {
   getLanguage
 } from './i18n.js';
 import {
+  UserError,
+  describeError
+} from './errors.js';
+import {
   buildPack,
   packExamples,
   componentBalance,
@@ -48,8 +52,14 @@ import {
 import {
   installLab095
 } from './lab-095.js';
+import {
+  searchMatches
+} from './compass.js';
+import {
+  installLab097
+} from './lab-097.js';
 const $ = id => document.getElementById(id);
-const escape = s => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
+const escape = s => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 const L = s => getLanguage() === 'en' ? s : (labText[s]?.[getLanguage() === 'es' ? 1 : 0] || s);
 const k = s => `<span data-lab-text="${escape(s)}">${escape(L(s))}</span>`;
 const button = (id, s, extra = '') =>
@@ -60,6 +70,13 @@ const fmt = (v, n = 2) => Number(v).toLocaleString(getLanguage() === 'es' ? 'es-
   'ru-RU' : 'en-US', {
     maximumFractionDigits: n
   });
+// 0.9.7: "241 строка", "242 строки", "245 строк"; English and Spanish only tell one row from several.
+const rowCount = n => {
+  const language = getLanguage(), last = n % 10, lastTwo = n % 100;
+  const word = language === 'en' ? (n === 1 ? 'row' : 'rows') : language === 'es' ? (n === 1 ? 'fila' : 'filas') :
+    last === 1 && lastTwo !== 11 ? 'строка' : last >= 2 && last <= 4 && (lastTwo < 12 || lastTwo > 14) ? 'строки' : 'строк';
+  return `${fmt(n, 0)} ${word}`;
+};
 const save = (key, data) => {
   try {
     localStorage.setItem(key, JSON.stringify(data));
@@ -147,7 +164,7 @@ export function installWorkbench(api) {
     `<div class="activity-strip"><output id="activityState" role="status"></output><span>${k('Background work can be throttled or frozen by your browser. Returning does not fast-forward the flight.')}</span></div>`
     );
   document.querySelector('.release-notice').innerHTML =
-    `<div><span class="version-orbit">.96</span><div>${k('Active configuration')}<small>${k('Geometry, power and airflow')}</small></div></div><div class="release-tags">CAD · ENERGY · CFD</div>`;
+    `<div><span class="version-orbit">.97</span><div>${k('Active configuration')}<small>${k('Geometry, power and airflow')}</small></div></div><div class="release-tags">CAD · ENERGY · CFD</div>`;
   document.querySelector('.controls-panel').insertAdjacentHTML('afterbegin',
     `<div class="controls-tools"><input id="controlSearch" type="search" placeholder="${L('Find a parameter')}" aria-label="${L('Find a parameter')}">${button('collapseControls','Collapse panels')}</div>`
   );
@@ -190,7 +207,8 @@ export function installWorkbench(api) {
       groups = [...document.querySelectorAll('.control-group')];
     if (q && !searchStates) searchStates = groups.map(g => g.open);
     groups.forEach((g, i) => {
-      g.hidden = !!q && !g.textContent.toLocaleLowerCase().includes(q);
+      // 0.97: synonyms count too ("аккум" finds the battery, "вес" finds the mass).
+      g.hidden = !!q && !searchMatches(g.textContent, q);
       if (q && !g.hidden) g.open = true;
       else if (!q && searchStates) g.open = searchStates[i];
     });
@@ -233,7 +251,8 @@ export function installWorkbench(api) {
         `${p.series}S${p.parallel}P · ${fmt(p.voltage)} V · ${fmt(p.capacity,0)} mAh · ${fmt(p.energyWh)} Wh · ${fmt(p.mass)} kg · ${fmt(p.resistance*1000)} mΩ · ${fmt(p.currentLimit)} A`;
       $('applyPack').disabled = false;
       return p;
-    } catch {
+    } catch (error) {
+      console.warn(error);
       $('packPreview').textContent = L('Check cell values and pack limits.');
       $('applyPack').disabled = true;
       return null;
@@ -287,7 +306,8 @@ export function installWorkbench(api) {
         battery: true
       });
       toast('Battery installed');
-    } catch {
+    } catch (error) {
+      console.warn(error);
       toast('Check cell values and pack limits.');
     }
   });
@@ -330,7 +350,8 @@ export function installWorkbench(api) {
       populatePack(d.cell);
       $('packLibrary').value = '';
       toast('Imported');
-    } catch {
+    } catch (error) {
+      console.warn(error);
       toast('Invalid file');
     }
     e.target.value = '';
@@ -381,7 +402,8 @@ export function installWorkbench(api) {
     let b;
     try {
       b = componentBalance(components);
-    } catch {
+    } catch (error) {
+      console.warn(error);
       $('componentSummary').textContent = L('Check component values');
       $('componentLoads').replaceChildren();
       $('componentRows').querySelectorAll('[data-share]').forEach(o => o.textContent = '');
@@ -447,8 +469,9 @@ export function installWorkbench(api) {
         `<p class="cg-line">${escape(L('CG offset in the rotor plane'))}: <strong>${escape(qty(loads.offset * 1000, 'mm', 1))}</strong> · ${even ? escape(L('all motors carry the same thrust')) : `${escape(L('most loaded'))} M${maxIndex + 1}: <strong>${escape(percent((loads.max - 1) * 100))}</strong> · ${escape(L('least loaded'))} M${minIndex + 1}: <strong>${escape(percent((loads.min - 1) * 100))}</strong> ${escape(L('of average thrust'))}`}</p>` +
         `<div class="cg-bars">${loads.shares.map((s, i) => `<span title="M${i + 1}"><i style="height:${Math.round(Math.max(2, Math.min(64, s / Math.max(1.5, loads.max) * 64)))}px"></i><b>M${i + 1}</b><small>${escape(fmt(s * 100, 0))}%</small></span>`).join('')}</div>` +
         `<p class="cg-status" data-tone="${tone}">${escape(message)}</p>` + limitedHtml;
-    } catch {
-      box.replaceChildren();
+    } catch (error) {
+      // 0.9.7: the panel says what failed instead of going blank.
+      box.innerHTML = `<p class="cg-status" data-tone="danger">${escape(describeError(error, L('The balance could not be computed')))}</p>`;
     }
   }
   renderComponents();
@@ -461,6 +484,23 @@ export function installWorkbench(api) {
       });
       renderComponents();
     }
+  });
+  // 0.97: a CAD part added to the drone mass also appears in this list, so its position moves the CG.
+  document.addEventListener('dwl-cad-mass', e => {
+    const kg = e.detail?.kg || 0,
+      i = components.findIndex(c => c.kind === 'cad');
+    if (kg < .001) {
+      if (i >= 0 && components.length > 1) components.splice(i, 1);
+    } else if (i >= 0) {
+      components[i].mass = Math.min(30, kg);
+      components[i].name = `CAD · ${String(e.detail.name || '').slice(0, 40)}`;
+    } else if (components.length < 40) components.push({
+      name: `CAD · ${String(e.detail.name || '').slice(0, 40)}`,
+      kind: 'cad',
+      mass: Math.min(30, kg),
+      position: [0, 0, 0]
+    });
+    renderComponents();
   });
   $('ledgerBattery').addEventListener('click', () => {
     const battery = components.find(c => c.kind === 'battery');
@@ -484,7 +524,8 @@ export function installWorkbench(api) {
       setCG(b.cg);
       renderCustom();
       toast('Design updated');
-    } catch {
+    } catch (error) {
+      console.warn(error);
       toast('Check component values');
     }
   });
@@ -535,7 +576,7 @@ export function installWorkbench(api) {
           inputNumber($('benchRpm').value), p
           .diameter * .0254, r.density);
       $('benchResult').textContent = `Ct ${fmt(c.ct,5)} · Cp ${fmt(c.cp,5)}`;
-      if (c.ct < .02 || c.ct > .2 || c.cp < .01 || c.cp > .15) return toast(
+      if (c.ct < .02 || c.ct > .3 || c.cp < .005 || c.cp > .15) return toast(
         'Coefficients outside supported range');
       applyParameters({
         ...c,
@@ -544,7 +585,8 @@ export function installWorkbench(api) {
       $('calibratedProps').checked = true;
       invalidate();
       toast('Design updated');
-    } catch {
+    } catch (error) {
+      console.warn(error);
       toast('Check measurements');
     }
   });
@@ -706,7 +748,8 @@ export function installWorkbench(api) {
       missionReserve = getParameters().reserveCharge ?? 15;
       missionKey = JSON.stringify(getParameters());
       renderMission();
-    } catch {
+    } catch (error) {
+      console.warn(error);
       toast('Check stage values');
     }
   });
@@ -826,7 +869,8 @@ export function installWorkbench(api) {
         windSpeed: used.windSpeed
       };
       renderCeiling();
-    } catch {
+    } catch (error) {
+      console.warn(error);
       toast('Check ceiling values');
     }
   });
@@ -994,7 +1038,8 @@ export function installWorkbench(api) {
   $('loadProject').addEventListener('click', () => {
     try {
       restoreProject(projects[inputNumber($('projectSlots').value)]);
-    } catch {
+    } catch (error) {
+      console.warn(error);
       toast('Invalid file');
     }
   });
@@ -1013,7 +1058,8 @@ export function installWorkbench(api) {
       if (!f) return;
       if (f.size > 100000) throw Error();
       restoreProject(JSON.parse(await f.text()));
-    } catch {
+    } catch (error) {
+      console.warn(error);
       toast('Invalid file');
     }
     e.target.value = '';
@@ -1092,7 +1138,8 @@ export function installWorkbench(api) {
       xLabel: L('flight time'),
       yMin: channel === telemetryChannels.soc ? 0 : undefined,
       yMax: channel === telemetryChannels.soc ? 100 : undefined,
-      hover,
+      // Its own pointer handling: null (not undefined) keeps the automatic readout of the chart helper away.
+      hover: hover ?? null,
       empty: L('No samples yet: the log records one point per simulated second while the flight runs.')
     });
     $('telemetryReadout').textContent = hover ?
@@ -1232,7 +1279,8 @@ export function installWorkbench(api) {
         [id]: api.fromGraph(n.point.x, id)
       });
       toast('Design updated');
-    } catch {
+    } catch (error) {
+      console.warn(error);
       toast('Value outside control range');
     }
   });
@@ -1315,11 +1363,11 @@ export function installWorkbench(api) {
 
   function sliceSamples() {
     const f = scenes[1].cfd.field;
-    if (!f || scenes[1].cfd.fieldKey !== scenes[1].cfd.desiredKey) throw Error();
+    if (!f || scenes[1].cfd.fieldKey !== scenes[1].cfd.desiredKey) throw new UserError(L('Calculate current flow first'));
     const scale = f.stats.worldScale,
       plane = $('slicePlane').value,
       offset = inputNumber($('sliceOffset').value);
-    if (!Number.isFinite(offset) || Math.abs(offset) > 2) throw Error();
+    if (!Number.isFinite(offset) || Math.abs(offset) > 2) throw new UserError(L('The slice offset must be from -2 to 2.'));
     const points = [];
     for (let y = 0; y < 24; y++)
       for (let x = 0; x < 48; x++) {
@@ -1350,8 +1398,8 @@ export function installWorkbench(api) {
       });
       $('sliceStatus').textContent =
         `${L('Speed slice')} · 0…${fmt(max)} m/s · ${L('Dark cells: solid or outside domain')}`;
-    } catch {
-      toast('Calculate current flow first');
+    } catch (error) {
+      toast(describeError(error, L('Could not draw the slice')));
     }
   });
   $('flowProbeCSV').addEventListener('click', () => {
@@ -1362,8 +1410,8 @@ export function installWorkbench(api) {
           p.pos, p.s?.speed ?? '', p.s?.pressure ?? '', p.s?.vorticity ?? ''
         ])
       ]), 'text/csv');
-    } catch {
-      toast('Calculate current flow first');
+    } catch (error) {
+      toast(describeError(error, L('Could not export the probes')));
     }
   });
 
@@ -1434,6 +1482,7 @@ export function installWorkbench(api) {
     k,
     button,
     fmt,
+    rowCount,
     toast,
     escape
   });
@@ -1445,10 +1494,19 @@ export function installWorkbench(api) {
     toast,
     escape
   });
+  // 0.97: comfort in everyday use (undo, saved places, projects in the drone list, about, copy buttons).
+  const lab97 = installLab097(api, {
+    L,
+    k,
+    toast,
+    escape,
+    fmt
+  });
   document.addEventListener('languagechange', () => {
     refreshLanguage();
     lab.refreshLanguage();
     lab95.refreshLanguage();
+    lab97.refreshLanguage();
   });
   refreshLanguage();
   let lastUI = -Infinity,
@@ -1456,6 +1514,7 @@ export function installWorkbench(api) {
   return {
     tick(now, render = true) {
       lab.tick(now, render);
+      lab97?.tick?.(now, render);
       if (render) lab95.tick(now, state);
       if (state.t < lastSample) {
         telemetry = [];

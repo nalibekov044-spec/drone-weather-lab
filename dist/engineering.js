@@ -71,7 +71,8 @@ const finite = (v, min, max, name) => {
   return v;
 };
 export function buildPack(data) {
-  if (!data || !cellTypes[data.chemistry]) throw Error('battery chemistry');
+  // 0.97: only real chemistry names; "constructor" or "__proto__" in an imported file are refused.
+  if (!data || typeof data.chemistry !== 'string' || !Object.hasOwn(cellTypes, data.chemistry)) throw Error('battery chemistry');
   const {
     series: s,
     parallel: n,
@@ -413,7 +414,8 @@ export function scenarioSweep(p) {
 export function csvText(rows) {
   return '\ufeff' + rows.map(row => row.map(v => {
     let s = String(v ?? '');
-    if (/^[=+@\-]/.test(s) && typeof v !== 'number') s = "'" + s;
+    // Cells that a spreadsheet would run as a formula start with an apostrophe (also tab and carriage return).
+    if (/^[=+@\-\t\r]/.test(s) && typeof v !== 'number') s = "'" + s;
     return '"' + s.replaceAll('"', '""') + '"';
   }).join(',')).join('\r\n');
 }

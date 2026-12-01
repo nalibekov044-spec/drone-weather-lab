@@ -157,6 +157,7 @@ export function actuatorForces(config, nx, ny, nz, rotors, referenceSpeed, solid
   let appliedThrust = 0;
   const appliedTorques = new Array(rotors.length).fill(0);
   const diskNodes = new Array(rotors.length).fill(0);
+  const relocatedDisks = [];
   rotors.forEach((rotor, rotorIndex) => {
     const nodes = [];
     let totalWeight = 0;
@@ -183,6 +184,34 @@ export function actuatorForces(config, nx, ny, nz, rotors, referenceSpeed, solid
         }
     }
     const thrust = Math.max(0, config.rotorThrusts?.[rotorIndex] ?? 0);
+    // 0.9.7: a disk thinner than a cell, or partly covered by the body, can catch no node. Its thrust then goes to
+    // the nearest free nodes within 3 cells around the disk instead of stopping the calculation; the rotor is
+    // reported in stats.relocatedDisks.
+    if (!nodes.length && thrust > 0) {
+      const reach = Math.max(propRadius, 1.5 * spacing);
+      for (let iy = 1; iy < ny - 1; iy++) {
+        const y = bounds.yMin + iy * spacing;
+        if (Math.abs(y - rotor.diskY) > spacing * 3) continue;
+        for (let iz = 1; iz < nz - 1; iz++)
+          for (let ix = 1; ix < nx - 1; ix++) {
+            const x = bounds.xMin + ix * spacing,
+              z = bounds.zMin + iz * spacing;
+            const radial = Math.hypot(x - rotor.x, z - rotor.z);
+            const index = ix + nx * (iz + nz * iy);
+            if (solid[index] || radial > reach) continue;
+            const weight = Math.exp(-2 * (radial / reach) ** 2) * Math.exp(-2 * ((y - rotor.diskY) / (3 *
+              spacing)) ** 2);
+            nodes.push({
+              index,
+              weight,
+              x: x - rotor.x,
+              z: z - rotor.z
+            });
+            totalWeight += weight;
+          }
+      }
+      if (nodes.length) relocatedDisks.push(rotorIndex + 1);
+    }
     diskNodes[rotorIndex] = nodes.length;
     if (!totalWeight || !thrust) return;
     appliedThrust += thrust;
@@ -194,7 +223,10 @@ export function actuatorForces(config, nx, ny, nz, rotors, referenceSpeed, solid
       node.z - centroidZ) ** 2), 0);
     const torque = Number(config.rotorTorques?.[rotorIndex]) || 0;
     const torqueScale = rho * (spacing * config.worldScale) ** 2 * velocityScale ** 2 * config.worldScale;
-    const angularForce = radialMoment > 1e-12 ? torque / (torqueScale * radialMoment) : 0;
+    // 0.9.7: with one or two nodes near the hub the moment of the nodes is tiny and the swirl force would blow up.
+    // Swirl is applied only when at least 4 nodes spread over a tenth of the propeller radius or more.
+    const swirlResolved = nodes.length >= 4 && radialMoment > totalWeight * (0.1 * propRadius) ** 2;
+    const angularForce = swirlResolved ? torque / (torqueScale * radialMoment) : 0;
     appliedTorques[rotorIndex] = angularForce ? torque : 0;
     for (const node of nodes) {
       const f = -force * node.weight / totalWeight;
@@ -209,7 +241,8 @@ export function actuatorForces(config, nx, ny, nz, rotors, referenceSpeed, solid
     fz,
     appliedThrust,
     appliedTorques,
-    diskNodes
+    diskNodes,
+    relocatedDisks
   };
 }
 
@@ -301,25 +334,30 @@ export function convergenceStatus({
     residual < 0.001 && forceResidual < 0.005 && massImbalance < 0.01 && Math.abs(densityDrift) < 0.01;
 }
 
-function populationMassBalance(f, nx, ny, nz) {
+// Mass balance on the domain faces from the populations, measured the same way as boundaryMassFlow() measures the
+// final field: solid cells are skipped and the momentum includes half the body force (Guo forcing).
+function populationMassBalance(f, nx, ny, nz, solid, force) {
   const count = nx * ny * nz,
     dim = [nx, ny, nz],
-    directions = [CX, CY, CZ];
+    directions = [CX, CY, CZ],
+    forces = [force.fx, force.fy, force.fz];
   let incoming = 0,
     outgoing = 0;
   for (let axis = 0; axis < 3; axis++) {
     const a = (axis + 1) % 3,
-      b = (axis + 2) % 3;
+      b = (axis + 2) % 3,
+      direction = directions[axis],
+      push = forces[axis];
     for (const side of [0, dim[axis] - 1])
       for (let j = 0; j < dim[a]; j++)
         for (let k = 0; k < dim[b]; k++) {
-          const p = [0, 0, 0];
-          p[axis] = side;
-          p[a] = j;
-          p[b] = k;
-          const i = p[0] + nx * (p[2] + nz * p[1]);
-          let flux = 0;
-          for (let q = 1; q < 19; q++) flux += f[q * count + i] * directions[axis][q];
+          const ix = axis === 0 ? side : a === 0 ? j : k,
+            iy = axis === 1 ? side : a === 1 ? j : k,
+            iz = axis === 2 ? side : a === 2 ? j : k;
+          const i = ix + nx * (iz + nz * iy);
+          if (solid[i]) continue;
+          let flux = 0.5 * push[i];
+          for (let q = 1; q < 19; q++) flux += f[q * count + i] * direction[q];
           flux *= (side === 0 ? -1 : 1) * (j === 0 || j === dim[a] - 1 ? 0.5 : 1) * (k === 0 || k === dim[b] -
             1 ? 0.5 : 1);
           if (flux < 0) incoming -= flux;
@@ -381,7 +419,7 @@ export function* solveCFDGenerator(config, onProgress, resume = null) {
   const bodyForce = actuatorForces(config, nx, ny, nz, rotors, referenceSpeed, solid, bounds, spacing);
   if (bodyForce.diskNodes.some((nodes, i) => !nodes && (config.rotorThrusts?.[i] || 0) > 0))
     throw new Error(
-      "Диск винта не попал в сетку или перекрыт корпусом. Проверь CAD, размер рамы и диаметр винтов.");
+      "Диск винта закрыт корпусом даже в трёх ячейках вокруг. Проверь CAD, размер рамы и диаметр винтов.");
   // Both modes regularize viscosity. TRT decouples viscous and odd kinetic relaxation.
   const trt = config.solverMode !== "bgk";
   const tau = config.kinematicViscosity ? 0.5 + 3 * config.kinematicViscosity / (spacing * config
@@ -406,7 +444,8 @@ export function* solveCFDGenerator(config, onProgress, resume = null) {
   const startIteration = resume?.iterations || 0;
   let residual = Infinity,
     iterations = 0,
-    clampedCells = 0;
+    clampedCells = 0,
+    snapshotReady = Boolean(resume?.snapshotReady);
   let simulatedTime = 0;
 
   for (let q = 0; !resume && q < 19; q += 1) {
@@ -455,12 +494,15 @@ export function* solveCFDGenerator(config, onProgress, resume = null) {
   let surfaceForce = [0, 0, 0];
   const forceHistory = resume?.forceHistory || [];
   let forceResidual = Infinity,
-    maxEffectiveTau = tau;
+    maxEffectiveTau = tau,
+    diagnosticIteration = 0;
 
   for (let step = 0; step < steps; step += 1) {
     let deltaSquared = 0,
       velocitySquared = 0;
-    const diagnosticStep = (startIteration + step) % 20 === 0;
+    // 0.9.7: diagnostics at the end of every 20 iterations (20, 40, …), so a run of 100 steps is measured on its
+    // last step. The first one of a fresh run has no earlier velocity to compare with and only stores it.
+    const diagnosticStep = (startIteration + step + 1) % 20 === 0;
     let diagnosticDensity = 0;
     for (const index of collisionCells) {
       let density = 0;
@@ -527,9 +569,16 @@ export function* solveCFDGenerator(config, onProgress, resume = null) {
         yz -= density * uy * uz;
         yz += 0.5 * (uy * forceZ + uz * forceY);
         const stressSquared = xx * xx + yy * yy + zz * zz + 2 * (xy * xy + xz * xz + yz * yz);
-        const localTau = smagorinskyTau(tau, density, stressSquared, smagorinsky);
-        if (!Number.isFinite(localTau) || localTau > 2) throw new Error(
-          "LES: локальная вязкость вышла за допустимый диапазон. Уменьши нагрузку.");
+        let localTau = smagorinskyTau(tau, density, stressSquared, smagorinsky);
+        if (!Number.isFinite(localTau)) throw new Error(
+          "LES: локальная вязкость не определена. Уменьши нагрузку.");
+        // 0.9.7: very strong shear asks for an eddy viscosity above τ = 2. The cell is limited there and counted
+        // (stats.clampedCells) instead of stopping the whole calculation; τ near 0.5, the unstable side, is not
+        // reachable because the eddy viscosity only adds.
+        if (localTau > 2) {
+          localTau = 2;
+          clampedCells++;
+        }
         maxEffectiveTau = Math.max(maxEffectiveTau, localTau);
         localOmega = 1 / localTau;
         localOdd = trt ? 1 / (0.5 + (3 / 16) / (localTau - 0.5)) : localOmega;
@@ -574,11 +623,15 @@ export function* solveCFDGenerator(config, onProgress, resume = null) {
     [distributions, next] = [next, distributions];
     iterations = startIteration + step + 1;
     if (diagnosticStep) {
-      residual = Math.sqrt(deltaSquared / Math.max(1e-16, velocitySquared));
-      residualHistory.push({
-        iteration: iterations,
-        residual
-      });
+      const measured = snapshotReady;
+      snapshotReady = true;
+      if (measured) {
+        residual = Math.sqrt(deltaSquared / Math.max(1e-16, velocitySquared));
+        residualHistory.push({
+          iteration: iterations,
+          residual
+        });
+      }
       if (onProgress) onProgress((step + 1) / steps);
       const previousForce = forceHistory.at(-1)?.force;
       forceResidual = previousForce ? Math.hypot(...surfaceForce.map((v, i) => v - previousForce[i])) / Math
@@ -589,10 +642,13 @@ export function* solveCFDGenerator(config, onProgress, resume = null) {
         residual: forceResidual
       });
       if (forceHistory.length > 120) forceHistory.shift();
-      massImbalance = populationMassBalance(distributions, nx, ny, nz);
+      massImbalance = populationMassBalance(distributions, nx, ny, nz, solid, bodyForce);
       densityDrift = diagnosticDensity / Math.max(1, collisionCells.length) - 1;
-      residualHistory.at(-1).massImbalance = massImbalance;
-      residualHistory.at(-1).densityDrift = densityDrift;
+      if (measured) {
+        residualHistory.at(-1).massImbalance = massImbalance;
+        residualHistory.at(-1).densityDrift = densityDrift;
+      }
+      diagnosticIteration = iterations;
       stableChecks = convergenceStatus({
         residual,
         forceResidual,
@@ -649,38 +705,43 @@ export function* solveCFDGenerator(config, onProgress, resume = null) {
   let maxVorticity = 0,
     divergenceSquared = 0,
     diagnosticCells = 0;
-  const sample = (array, ix, iy, iz) => array[ix + nx * (iz + nz * iy)];
+  // 0.9.7: cells next to the body are no longer skipped. A solid neighbour is a no-slip wall half a cell away (the
+  // bounce-back wall), so the derivative uses that wall value 0 with the right spacing.
+  const derivative = (array, index, stride, h) => {
+    const plusSolid = solid[index + stride],
+      minusSolid = solid[index - stride];
+    if (!plusSolid && !minusSolid) return (array[index + stride] - array[index - stride]) / (2 * h);
+    if (plusSolid && minusSolid) return 0;
+    if (minusSolid) return (3 * array[index] + array[index + stride]) / (3 * h);
+    return -(3 * array[index] + array[index - stride]) / (3 * h);
+  };
+  const stepX = 1,
+    stepZ = nx,
+    stepY = nx * nz;
   for (let iy = 1; iy < ny - 1; iy += 1) {
     for (let iz = 1; iz < nz - 1; iz += 1) {
       for (let ix = 1; ix < nx - 1; ix += 1) {
         const index = ix + nx * (iz + nz * iy);
         if (solid[index]) continue;
-        const neighbors = [index - 1, index + 1, index - nx, index + nx, index - nx * nz, index + nx * nz];
-        if (neighbors.some(n => solid[n])) continue;
-        const divergence = ((velocityX[index + 1] - velocityX[index - 1]) / dx +
-          (velocityY[index + nx * nz] - velocityY[index - nx * nz]) / dy +
-          (velocityZ[index + nx] - velocityZ[index - nx]) / dz) / (2 * config.worldScale);
+        const hx = dx * config.worldScale,
+          hy = dy * config.worldScale,
+          hz = dz * config.worldScale;
+        const divergence = derivative(velocityX, index, stepX, hx) + derivative(velocityY, index, stepY, hy) +
+          derivative(velocityZ, index, stepZ, hz);
         divergenceSquared += divergence * divergence;
         diagnosticCells++;
-        const dwdy = (sample(velocityZ, ix, iy + 1, iz) - sample(velocityZ, ix, iy - 1, iz)) / (2 * dy *
-          config.worldScale);
-        const dvdz = (sample(velocityY, ix, iy, iz + 1) - sample(velocityY, ix, iy, iz - 1)) / (2 * dz *
-          config.worldScale);
-        const dudz = (sample(velocityX, ix, iy, iz + 1) - sample(velocityX, ix, iy, iz - 1)) / (2 * dz *
-          config.worldScale);
-        const dwdx = (sample(velocityZ, ix + 1, iy, iz) - sample(velocityZ, ix - 1, iy, iz)) / (2 * dx *
-          config.worldScale);
-        const dvdx = (sample(velocityY, ix + 1, iy, iz) - sample(velocityY, ix - 1, iy, iz)) / (2 * dx *
-          config.worldScale);
-        const dudy = (sample(velocityX, ix, iy + 1, iz) - sample(velocityX, ix, iy - 1, iz)) / (2 * dy *
-          config.worldScale);
+        const dwdy = derivative(velocityZ, index, stepY, hy),
+          dvdz = derivative(velocityY, index, stepZ, hz),
+          dudz = derivative(velocityX, index, stepZ, hz),
+          dwdx = derivative(velocityZ, index, stepX, hx),
+          dvdx = derivative(velocityY, index, stepX, hx),
+          dudy = derivative(velocityX, index, stepY, hy);
         const curl = Math.hypot(dwdy - dvdz, dudz - dwdx, dvdx - dudy);
         vorticity[index] = curl;
         maxVorticity = Math.max(maxVorticity, curl);
       }
     }
   }
-
   meanDensity = densitySum / Math.max(1, densityCells);
   densityDrift = meanDensity - 1;
   const forceScale = (config.density ?? 1.225) * (spacing * config.worldScale) ** 2 *
@@ -746,6 +807,8 @@ export function* solveCFDGenerator(config, onProgress, resume = null) {
         densityDrift
       }),
       clampedCells,
+      relocatedDisks: bodyForce.relocatedDisks,
+      diagnosticIteration,
       maxLatticeMach: maxLatticeSpeed * Math.sqrt(3),
       maxDensityDeviation,
       divergenceRms: Math.sqrt(divergenceSquared / Math.max(1, diagnosticCells)),
@@ -782,7 +845,8 @@ export function* solveCFDGenerator(config, onProgress, resume = null) {
       residualHistory: residualHistory.slice(-120),
       iterations,
       stableChecks,
-      forceHistory
+      forceHistory,
+      snapshotReady
     }
   };
 }

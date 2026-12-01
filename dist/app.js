@@ -15,7 +15,8 @@ import {
   packSpecificEnergy,
   forecastBattery,
   powerBudget,
-  curves
+  curves,
+  chemistryCurve
 } from "./power-system.js";
 import {
   t,
@@ -96,7 +97,7 @@ const numberIds = [
   "motorHeight", "motorKv", "motorResistance", "motorIdleCurrent"
 ];
 const selectIds = ["dronePreset", "pressureMode", "icing", "flowObstacle", "bodyShape", "rotorLayout",
-  "batteryChemistry", "temperatureMode", "motorModel"
+  "batteryChemistry", "temperatureMode", "motorModel", "rotorModel"
 ];
 const inputs = Object.fromEntries([...numberIds, ...selectIds].map(id => [id, $(id)]));
 const flightCanvas = $("flightCanvas");
@@ -203,7 +204,7 @@ const outputConfig = {
   controllerRate: value => `${format(value, 0)} Hz`,
   sensorLatency: value => `${format(value, 1)} ms`,
   batteryCRating: value => `${format(value, 0)} C`,
-  ct: value => format(value, 3),
+  ct: value => format(value, 4),
   cp: value => format(value, 4),
   motorKv: value => `${Math.round(value)} об/мин/В`,
   motorResistance: value => `${format(value * 1000, 0)} мОм`,
@@ -421,8 +422,7 @@ function getParameters() {
   }
   if (parameters.temperatureMode === "standard") parameters.temperature = 15 - 0.0065 * parameters.altitude;
   parameters.rotors = Number(parameters.rotors);
-  if (parameters.batteryCells > 0) parameters.voltage = parameters.batteryCells * (curves[parameters
-    .batteryChemistry] || curves.lipo).nominal;
+  if (parameters.batteryCells > 0) parameters.voltage = parameters.batteryCells * chemistryCurve(parameters.batteryChemistry).nominal;
   if (state.cadAerodynamics && $("cadDrag").checked) parameters.cadAerodynamics = state.cadAerodynamics;
   if (customCG) parameters.customCG = [...customCG];
   parameters.calibratedProps = $("calibratedProps").checked;
@@ -484,7 +484,7 @@ function syncOutputs(parameters) {
   inputs.voltage.disabled = parameters.batteryCells > 0;
   if (inputs.voltage.disabled) inputs.voltage.value = String(parameters.voltage);
   const cells = batterySeries(parameters),
-    nominal = cells * (curves[parameters.batteryChemistry] || curves.lipo).nominal;
+    nominal = cells * chemistryCurve(parameters.batteryChemistry).nominal;
   $("batterySeriesHint").textContent =
     `${cells}S · ${format(nominal, 1)} V номинал · ${format(cells * 4.2, 1)} V полный заряд. Масса аккумулятора входит в массу дрона; отдельно повторно не прибавляется.`;
   inputs.dragArea.disabled = Boolean(parameters.cadAerodynamics);
@@ -514,7 +514,8 @@ function syncOutputs(parameters) {
 
 function setStatus(parameters, result, peakWind) {
   const status = ui.flightStatus;
-  status.className = "status";
+  // 0.97: the class is worked out first and written once, only when it changes.
+  let tone = "";
   let text = "Стабильно";
   const hottestMotor = Math.max(...state.motorTemps);
   const weakestMotor = Math.min(...state.motorHealths);
@@ -523,55 +524,57 @@ function setStatus(parameters, result, peakWind) {
   const stand = $("standTest").checked;
   // 0.93: the order goes from what has already happened (power loss, fire, failure) to what is about to happen.
   if (!result.battery.controllerPowered) {
-    status.classList.add("danger");
+    tone = "danger";
     text = (state.battery?.temperature ?? 0) >= 75 ? "Батарея перегрелась: питание отключено" :
       "Контроллер без питания";
   } else if (strongestFire > 0.06) {
-    status.classList.add("danger");
+    tone = "danger";
     text = "Возгорание мотора";
   } else if (weakestMotor < 0.18) {
-    status.classList.add("danger");
+    tone = "danger";
     // 0.94: what the re-mixed motors cannot hold after the failure.
     text = Math.abs(state.allocation?.yawError ?? 0) > 0.05 ? "Отказ двигателя: дрон вращается" : (state
       .allocation?.thrustError ?? 0) < -0.01 ? "Отказ двигателя: тяги не хватает" : "Отказ двигателя";
   } else if (hottestMotor > 125) {
-    status.classList.add("danger");
+    tone = "danger";
     text = "Критический перегрев";
   } else if (Math.max(...state.escTemps) > 95) {
-    status.classList.add("warning");
+    tone = "warning";
     text = "ESC снижает мощность";
   } else if (hottestMotor > 88 || weakestMotor < 0.75) {
-    status.classList.add("warning");
+    tone = "warning";
     text = "Деградация двигателя";
   } else if (stand) {
-    if (actualLoad > 100) status.classList.add("warning");
+    if (actualLoad > 100) tone = "warning";
     text = `Стендовый тест · нагрузка ${visibleLoad(actualLoad)}`;
   } else if (!result.thrustFeasible) {
-    status.classList.add("danger");
+    tone = "danger";
     text = "Тяги недостаточно";
   } else if (!result.tiltFeasible) {
-    status.classList.add("danger");
+    tone = "danger";
     text = "Превышен предел наклона";
   } else if (!result.powerFeasible) {
-    status.classList.add("danger");
+    tone = "danger";
     text = "Мощности недостаточно";
   } else if (!result.batteryFeasible) {
-    status.classList.add("danger");
+    tone = "danger";
     text = "Батарея не держит нагрузку";
   } else if (actualLoad > 100 || result.motorOverload) {
-    status.classList.add("warning");
+    tone = "warning";
     text = "Моторы выше номинала: нагрев";
   } else if (result.commandLimited) {
-    status.classList.add("warning");
+    tone = "warning";
     text = result.voltageLimited ? "Обороты ограничены напряжением и Kv" :
       "Команда RPM выше предела: обороты ограничены";
   } else if (result.icingRisk) {
-    status.classList.add("warning");
+    tone = "warning";
     text = "Возможное обледенение";
   } else if (result.reserve < 20 || peakWind > result.maxWind) {
-    status.classList.add("warning");
+    tone = "warning";
     text = "Малый запас";
   }
+  const statusClass = tone ? `status ${tone}` : "status";
+  if (status.className !== statusClass) status.className = statusClass;
   const statusHtml = `<span></span> ${text}`;
   if (status.dataset.html !== statusHtml) {
     status.dataset.html = statusHtml;
@@ -597,6 +600,12 @@ function updateMetrics(parameters, result) {
   }));
   setText(ui.thrustReserve, `${format(peakResult.reserve, 0)}%`);
   setText(ui.thrustRatio, `${format(result.thrustToWeight, 2)} : 1 тяга/вес`);
+  // 0.9.7: below 2 the drone has little thrust left for gusts and manoeuvres.
+  const lowThrust = result.thrustToWeight < 2;
+  if (ui.thrustRatio.dataset.tone !== (lowThrust ? "warning" : "")) {
+    ui.thrustRatio.dataset.tone = lowThrust ? "warning" : "";
+    ui.thrustRatio.title = lowThrust ? "Тяга меньше двух весов: мало запаса на порывы и манёвры." : "";
+  }
   setText(ui.tiltAngle, `${format(result.tilt, 1)}°`);
   if (!state.forecast || state.forecastParameters !== parameters || state.t - state.forecastAt > 2) {
     state.forecast = forecastBattery(parameters, state.battery || initialBattery(parameters), peakResult
@@ -606,6 +615,15 @@ function updateMetrics(parameters, result) {
   }
   setText(ui.flightTime, peakResult.feasible ? `${format(state.forecast.minutes, 1)} мин` :
     "Нет зависания");
+  // 0.97: the same time as minutes and seconds, for a stopwatch.
+  if (peakResult.feasible) {
+    const totalSeconds = Math.max(0, Math.round(state.forecast.minutes * 60));
+    const clock = `${Math.floor(totalSeconds / 60)}:${String(totalSeconds % 60).padStart(2, "0")}`;
+    if (ui.flightTime.dataset.clock !== clock) {
+      ui.flightTime.dataset.clock = clock;
+      ui.flightTime.title = `${clock} (мин:с)`;
+    }
+  }
   const reasons = {
     reserve: "до заданного резерва",
     cutoff: "до отсечки напряжения",
@@ -613,14 +631,14 @@ function updateMetrics(parameters, result) {
     temperature: "до тепловой защиты",
     "time-limit": "горизонт прогноза: 6 часов"
   };
-  $("enduranceReason").textContent =
-    `${reasons[state.forecast.reason]} · при постоянной мощности для пикового ветра`;
+  setText($("enduranceReason"),
+    `${reasons[state.forecast.reason]} · при постоянной мощности для пикового ветра`);
   setText(ui.powerDraw, peakResult.feasible ? `${format(peakResult.electricalPower, 0)} Вт` :
     "режим полёта невозможен");
   const actualBattery = state.batteryActual || result.battery;
   setText(ui.batteryCurrent, `${format(actualBattery.current, 1)} А`);
-  ui.batteryLoad.textContent =
-    `команда ${visibleLoad(peakResult.commandPowerLoad)} · полёт ${visibleLoad(peakResult.requiredPowerLoad)}`;
+  setText(ui.batteryLoad,
+    `команда ${visibleLoad(peakResult.commandPowerLoad)} · полёт ${visibleLoad(peakResult.requiredPowerLoad)}`);
   setText(ui.maxWind, quantity(result.maxWind, "speed"));
   setText(ui.airDensity, quantity(result.density, "density", unitSystem === "imperial" ? 5 : 3));
   setText(ui.peakWind, quantity(peakWind, "speed"));
@@ -632,14 +650,14 @@ function updateMetrics(parameters, result) {
   const locale = getLanguage() === "es" ? "es-ES" : getLanguage() === "en" ? "en-US" : "ru-RU",
     actualRpms = state.motorActualRpms.length ? state.motorActualRpms : result.effectiveRpms,
     averageActualRpm = actualRpms.reduce((sum, value) => sum + value, 0) / Math.max(1, actualRpms.length);
-  ui.effectiveRpm.textContent =
-    `${Math.round(averageActualRpm).toLocaleString(locale)} · команда ${Math.round(averageEffectiveRpm).toLocaleString(locale)} · предел ${Math.round(Math.min(parameters.maxRpm, result.rpmPowerLimit)).toLocaleString(locale)}`;
+  setText(ui.effectiveRpm,
+    `${Math.round(averageActualRpm).toLocaleString(locale)} · команда ${Math.round(averageEffectiveRpm).toLocaleString(locale)} · предел ${Math.round(Math.min(parameters.maxRpm, result.rpmPowerLimit)).toLocaleString(locale)}`);
   const hottestMotor = Math.max(...state.motorTemps);
   const weakestMotor = Math.min(...state.motorHealths);
   const actualLoads = state.motorLoads.length ? state.motorLoads : result.motorLoadPercents;
   const hottestLoad = Math.max(...actualLoads);
-  ui.motorThermal.textContent =
-    `${quantity(hottestMotor, "temperature", 0)} · ресурс ${format(weakestMotor * 100, 0)}% · нагрузка ${visibleLoad(hottestLoad)}`;
+  setText(ui.motorThermal,
+    `${quantity(hottestMotor, "temperature", 0)} · ресурс ${format(weakestMotor * 100, 0)}% · нагрузка ${visibleLoad(hottestLoad)}`);
   ui.motorThermal.classList.toggle("danger-text", hottestMotor > 120 || weakestMotor < 0.5);
   ui.motorThermal.classList.toggle("warning-text", hottestMotor > 85 && hottestMotor <= 120);
   setText(ui.displacement, quantity(Math.hypot(state.x, state.y, state.z), "m", 2));
@@ -688,8 +706,16 @@ function updateMetrics(parameters, result) {
       "Время последнего кадра, не гарантия FPS. Авто снижает частоту и разрешение при нагрузке."
     ]
   ];
-  $("engineeringMetrics").innerHTML = engineering.map(([label, value, help]) =>
-    `<span>${label}<strong>${value}</strong><small>${help}</small></span>`).join("");
+  // 0.97: the labels and notes are built once; afterwards only the values are written, and only when they change.
+  // In English and Spanish each rebuild used to be translated again, about 90 text changes a second.
+  const engineeringBox = $("engineeringMetrics");
+  const engineeringLayout = engineering.map(([label, , help]) => label + "|" + help).join("¦");
+  if (engineeringBox.dataset.layout !== engineeringLayout) {
+    engineeringBox.dataset.layout = engineeringLayout;
+    engineeringBox.innerHTML = engineering.map(([label, value, help]) =>
+      `<span>${label}<strong>${value}</strong><small>${help}</small></span>`).join("");
+  }
+  engineeringBox.querySelectorAll(":scope > span > strong").forEach((cell, i) => setText(cell, engineering[i][1]));
   const warnings = [];
   if (result.propOverlap) warnings.push(
     "Диаметры винтов больше расстояния между соседними моторами: диски перекрываются. Увеличь раму или уменьши винты; расчёт независимых дисков в этом режиме ненадёжен."
@@ -700,7 +726,8 @@ function updateMetrics(parameters, result) {
     "Выбранные Cₜ/Cₚ дают мощность ниже идеальной: коэффициенты физически несогласованы.");
   if (!result.batteryFeasible) warnings.push("Превышена токоотдача или слишком большая просадка батареи.");
   setText($("engineeringWarnings"), warnings.join(" "));
-  $("engineeringWarnings").className = warnings.length ? "warning-text" : "";
+  const warningClass = warnings.length ? "warning-text" : "";
+  if ($("engineeringWarnings").className !== warningClass) $("engineeringWarnings").className = warningClass;
   updatePowerTelemetry(parameters, result, actualBattery);
   setStatus(parameters, peakResult, peakWind);
 }
@@ -770,18 +797,40 @@ function updateMotorCards(parameters, result) {
     const label = burning ? "Огонь" : failed ? "Отказ" : temp > 125 ? "Перегрев" : datasheet ? temp > 95 ?
       "Магниты слабеют" : load > 100 ? "Перегрузка" : "Норма" : availability < 1 ?
       "Магниты слабеют" : load > 100 ? "Перегрузка" : "Норма";
-    const detail = datasheet && draw && Number.isFinite(draw.current) ?
-      `Ток ${format(draw.current, 1)} А · КПД ${format(draw.efficiency * 100, 0)}% · ${format(rpm, 0)} RPM` :
-      `Магниты ${format(availability * 100, 0)}% · ${format(rpm, 0)} RPM`;
     const cardClass = `motor-card ${burning || failed ? "critical" : temp > 95 ? "warm" : ""}`;
     if (card.className !== cardClass) card.className = cardClass;
-    // 0.95: rebuild a card only when its text changed (fewer DOM changes and fewer re-translations).
-    const html =
-      `<header><strong>M${i + 1}</strong><span>${label}</span></header><div class="motor-temperature">${quantity(temp, "temperature", 0)}</div><div class="health-track"><i style="width:${health * 100}%"></i></div><small>Ресурс ${format(health * 100, 0)}% · нагрузка ${visibleLoad(load)}</small><small>${detail}</small>`;
-    if (card.dataset.html !== html) {
-      card.dataset.html = html;
-      card.innerHTML = html;
+    // 0.97: the card is built once per kind of detail line; afterwards only numbers and the status word are written.
+    // Words and numbers sit in separate nodes, so a changing number no longer makes the translator rewrite the words.
+    const kind = datasheet && draw && Number.isFinite(draw.current) ? "current" : "magnets";
+    if (card.dataset.kind !== kind) {
+      card.dataset.kind = kind;
+      card.innerHTML =
+        `<header><strong>M${i + 1}</strong><span data-part="label"></span></header><div class="motor-temperature" data-part="temp"></div><div class="temp-track" title="Запас до перегрева 125 °C"><i data-part="tempbar"></i></div><div class="health-track"><i data-part="bar"></i></div><small><span>Ресурс</span> <b data-part="health"></b>% · <span>нагрузка</span> <b data-part="load"></b></small>` +
+        (kind === "current" ?
+          `<small><span>Ток</span> <b data-part="current"></b> <span>А</span> · <span>КПД</span> <b data-part="eff"></b>% · <b data-part="rpm"></b> RPM</small>` :
+          `<small><span>Магниты</span> <b data-part="magnets"></b>% · <b data-part="rpm"></b> RPM</small>`);
+      card.parts = Object.fromEntries([...card.querySelectorAll("[data-part]")].map(e => [e.dataset.part, e]));
     }
+    const parts = card.parts;
+    if (!parts?.bar) return;
+    setText(parts.label, label);
+    setText(parts.temp, quantity(temp, "temperature", 0));
+    // 0.9.7: how far the winding is from overheating: the bar fills from 20 °C to 125 °C.
+    if (parts.tempbar) {
+      const filled = `${Math.round(Math.min(1, Math.max(0, (temp - 20) / 105)) * 1000) / 10}%`,
+        tone = temp > 125 ? "critical" : temp > 95 ? "warm" : "";
+      if (parts.tempbar.style.width !== filled) parts.tempbar.style.width = filled;
+      if (parts.tempbar.dataset.tone !== tone) parts.tempbar.dataset.tone = tone;
+    }
+    const width = `${Math.round(health * 1000) / 10}%`;
+    if (parts.bar.style.width !== width) parts.bar.style.width = width;
+    setText(parts.health, format(health * 100, 0));
+    setText(parts.load, visibleLoad(load));
+    setText(parts.rpm, format(rpm, 0));
+    if (kind === "current") {
+      setText(parts.current, format(draw.current, 1));
+      setText(parts.eff, format(draw.efficiency * 100, 0));
+    } else setText(parts.magnets, format(availability * 100, 0));
   });
 }
 
@@ -1273,9 +1322,14 @@ function updateModelMass() {
   const areaCm2 = state.model.sourceArea * unitScaleMm() ** 2 * Math.cbrt(ratio) ** 2 / 100;
   const infill = Math.min(100, Math.max(5, Number($("modelInfill").value) || 100)) / 100;
   const density = modelMaterials[$("modelMaterial").value] || 1.24;
-  const grams = volumeCm3 * density * infill;
-  out.textContent = state.model.closed || state.model.badEdges < 50 ?
-    `Объём ${format(volumeCm3, 0)} см³ · поверхность ${format(areaCm2, 0)} см² · масса из этого материала ≈ ${format(grams, 0)} г. Это масса корпуса без электроники; в массу дрона её не добавляю сам.` :
+  // 0.97: walls are printed solid. Shell = surface × wall thickness (capped by the volume), the rest is infill.
+  const wallMm = Math.min(5, Math.max(0, Number($("modelWall").value) || 0));
+  const shellCm3 = Math.min(volumeCm3, areaCm2 * wallMm / 10);
+  const grams = density * (shellCm3 + infill * (volumeCm3 - shellCm3));
+  const measurable = state.model.closed || state.model.badEdges < 50;
+  setModelAddedMass(measurable && $("modelAddMass").checked ? grams / 1000 : 0);
+  out.textContent = measurable ?
+    `Объём ${format(volumeCm3, 0)} см³ · поверхность ${format(areaCm2, 0)} см² · масса из этого материала ≈ ${format(grams, 0)} г. Стенки ${format(wallMm, 1)} мм сплошные, внутри заполнение. ${$("modelAddMass").checked ? "Масса добавлена к массе дрона и в список центра масс." : "В массу дрона не добавлена: включи флажок выше."}` :
     "Сетка не замкнута, объём посчитать нельзя.";
 }
 function unitScaleMm() {
@@ -1340,7 +1394,7 @@ function refreshModel() {
     $("modelDimensions").textContent =
       `После поворота: X ${format(real[0]*1000,2)} × Y ${format(real[1]*1000,2)} × Z ${format(real[2]*1000,2)} мм. Центр сетки совмещён с центром рамы.`;
     const guesses = [state.model.unitGuess && $("modelUnits").value === state.model.unitGuess ?
-      `единицы: ${unitNames[state.model.unitGuess]} (по размеру)` : "", state.model.upGuess && $("modelUp").value === state
+      `единицы: ${unitNames[state.model.unitGuess]} (по размеру${state.model.unitAlternatives?.length ? `; подходят и ${state.model.unitAlternatives.map(u => unitNames[u]).join(", ")}, проверь` : ""})` : "", state.model.upGuess && $("modelUp").value === state
       .model.upGuess ? `вертикаль: ${state.model.upGuess.toUpperCase()} (самая тонкая ось)` : ""
     ].filter(Boolean).join(", ");
     $("modelStatus").textContent =
@@ -1481,11 +1535,36 @@ async function importModelFile(file) {
       buffer,
       name: file.name
     }, [buffer]);
-  } catch {
-    $("modelStatus").textContent = "Не удалось открыть файл модели.";
+  } catch (error) {
+    console.error(error);
+    $("modelStatus").textContent = error?.message ? `Не удалось открыть файл модели: ${error.message}` :
+      "Не удалось открыть файл модели.";
   }
 }
-for (const id of ["modelMaterial", "modelInfill"]) $(id).addEventListener("input", updateModelMass);
+for (const id of ["modelMaterial", "modelInfill", "modelWall"]) $(id).addEventListener("input", updateModelMass);
+$("modelAddMass").addEventListener("change", updateModelMass);
+// 0.97: the printed part can be added to the drone mass. The added amount is remembered, so a new estimate or a
+// removed model changes the drone mass by the difference only. The part also appears in the CG component list.
+let modelAddedKg = 0;
+function setModelAddedMass(kg) {
+  const delta = kg - modelAddedKg;
+  if (Math.abs(delta) < 5e-4 && !(kg === 0 && modelAddedKg !== 0)) return;
+  const input = inputs.mass,
+    lo = Number(input.min),
+    hi = Number(input.max);
+  const next = Math.min(hi, Math.max(lo, Number(input.value) + delta));
+  modelAddedKg += next - Number(input.value);
+  if (Math.abs(next - Number(input.value)) > 1e-9) {
+    input.value = String(Math.round(next * 1000) / 1000);
+    invalidateParameters();
+  }
+  document.dispatchEvent(new CustomEvent("dwl-cad-mass", {
+    detail: {
+      kg: modelAddedKg,
+      name: state.model?.name || ""
+    }
+  }));
+}
 $("modelSpan").addEventListener("change", () => {
   $("modelUnits").value = "fit";
   populateModelDimensions();
@@ -1530,7 +1609,13 @@ $("resetModelTransform").addEventListener("click", () => {
   populateModelDimensions();
   refreshModel();
 });
-$("removeModel").addEventListener("click", () => {
+$("removeModel").addEventListener("click", event => {
+  // 0.97: removing the part by hand takes its mass back off the drone. Loading settings or a project also
+  // removes the model, but their mass already excludes it, so then the added amount is only forgotten.
+  if (event.isTrusted) setModelAddedMass(0);
+  else modelAddedKg = 0;
+  $("modelAddMass").checked = false;
+  $("modelMass").textContent = "";
   modelGeneration++;
   modelWorker?.terminate();
   modelWorker = null;
@@ -1604,7 +1689,7 @@ $("exportReport").addEventListener("click", () => {
   const matchingCFD = airflowScene.cfd.fieldKey === airflowScene.cfd.desiredKey && airflowScene.cfd
     .status === "ready";
   const report = {
-    version: "0.96.0-beta",
+    version: "0.9.7-beta",
     enduranceForecast: state.forecast,
     powerBudget: state.powerBudget,
     battery: state.battery,
@@ -1658,7 +1743,7 @@ $("exportReport").addEventListener("click", () => {
   }));
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = "drone-weather-lab-v0.96.0-beta-report.json";
+  anchor.download = "drone-weather-lab-v0.9.7-beta-report.json";
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
@@ -1694,7 +1779,7 @@ $("loadDesign").addEventListener("change", async event => {
       throw new Error("Нужен JSON, сохранённый кнопкой «Сохранить настройки».");
     const newKeys = ["batteryCells", "batteryHealth", "batteryMass", "cellCutoff", "reserveCharge",
       "escCurrentLimit", "escEfficiency", "avionicsPower", "controllerCutoff", "controllerRate",
-      "sensorLatency", "batteryChemistry", "temperatureMode", "motorModel", "motorKv", "motorResistance",
+      "sensorLatency", "batteryChemistry", "temperatureMode", "motorModel", "rotorModel", "motorKv", "motorResistance",
       "motorIdleCurrent"
     ];
     const p = {
@@ -1838,12 +1923,16 @@ function frame(now, activity = {
   state.lastTime = now;
   if (!activity.run) return;
   const renderMode = $("renderQuality").value;
+  // 0.97: a fourth level for computers without a graphics card: 20 FPS, three quarters of the resolution and
+  // fewer particles. Auto steps down to it when even 30 FPS takes more than 40 ms a frame, and back up when it is fast.
   if (now - state.lastPerformanceCheck > 2000) {
-    if (state.renderMs > 22) state.autoFps = 30;
+    if (state.renderMs > 40) state.autoFps = 20;
+    else if (state.renderMs > 22) state.autoFps = state.autoFps === 20 ? 20 : 30;
     else if (state.renderMs < 9) state.autoFps = 60;
+    else if (state.autoFps === 20 && state.renderMs < 14) state.autoFps = 30;
     state.lastPerformanceCheck = now;
   }
-  const targetFps = renderMode === "eco" ? 30 : renderMode === "auto" ? state.autoFps : 60;
+  const targetFps = renderMode === "eco" ? 30 : renderMode === "light" ? 20 : renderMode === "auto" ? state.autoFps : 60;
   if (state.running) state.accumulator += dt;
   if (activity.draw && now - state.lastRender < 1000 / targetFps - 1) return;
   state.lastRender = now;
@@ -1868,7 +1957,7 @@ function frame(now, activity = {
     updateMetrics(parameters, result);
     state.lastMetrics = now;
   }
-  const pixelRatio = renderMode === "eco" || targetFps === 30 ? 1 : renderMode === "high" ? 2 : 1.5;
+  const pixelRatio = targetFps === 20 ? 0.75 : renderMode === "eco" || targetFps === 30 ? 1 : renderMode === "high" ? 2 : 1.5;
   flightScene.pixelRatio = airflowScene.pixelRatio = pixelRatio;
   if (state.activeView === "flight") {
     state.showForces = $("forceVectors").checked;
@@ -2129,7 +2218,8 @@ installLanguage();
 
 function applyWorkbenchParameters(values, options = {}) {
   if (!values || typeof values !== "object" || Array.isArray(values)) throw Error("parameters");
-  if (options.complete && [...numberIds, ...selectIds].some(id => !(id in values))) throw Error(
+  // 0.97: projects saved before 0.97 have no rotorModel; they keep the default.
+  if (options.complete && [...numberIds, ...selectIds].some(id => id !== "rotorModel" && !(id in values))) throw Error(
     "incomplete project");
   if (values.customCG !== undefined && (!Array.isArray(values.customCG) || values.customCG.length !== 3 || !
       values.customCG.every(v => Number.isFinite(v) && Math.abs(v) <= 2))) throw Error("centre of gravity");

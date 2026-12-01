@@ -687,3 +687,10 @@ Object.assign(labText, {
   "propeller": ["винт", "hélice"],
   "wind": ["ветер", "viento"]
 });
+// 0.9.7: errors in words
+Object.assign(labText, {
+  'The slice offset must be from -2 to 2.': ['Сдвиг среза должен быть от -2 до 2.', 'El desplazamiento del corte debe estar entre -2 y 2.'],
+  'Could not draw the slice': ['Не удалось построить срез', 'No se pudo dibujar el corte'],
+  'Could not export the probes': ['Не удалось выгрузить точки', 'No se pudieron exportar las sondas'],
+  'The balance could not be computed': ['Не удалось посчитать балансировку', 'No se pudo calcular el equilibrio']
+});

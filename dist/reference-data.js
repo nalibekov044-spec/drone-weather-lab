@@ -50,19 +50,50 @@ export const benchReferences = [{
   pitch: 4.7,
   voltage: 25.2,
   motor: null,
+  // 0.9.7: the whole table up to full throttle (before only 20% and 40% were used, bug 16).
   rows: [
     [20, 11132, 227.0, 2.1, 53.6],
-    [40, 16928, 558.6, 6.6, 165.2]
+    [40, 16928, 558.6, 6.6, 165.2],
+    [60, 21409, 910.7, 13.7, 342.4],
+    [80, 26122, 1403.4, 24.3, 606.9],
+    [100, 30527, 1882.5, 40.5, 1002.8]
+  ]
+}, {
+  // 0.9.7: this table also gives the shaft torque, so the propeller power is measured directly, without any motor or
+  // ESC model. It is the propeller of the hexacopter preset since 0.9.7 (bug 17).
+  id: 'mn6007ii-160-p21',
+  label: 'T-MOTOR MN6007II KV160 · P21 × 6.3 CF · 47,7 V',
+  source: 'T-MOTOR, MN6007II product page with torque column (store.tmotor.com/goods.php?id=1113)',
+  blades: 2,
+  diameter: 21,
+  pitch: 6.3,
+  voltage: 47.7,
+  motor: {
+    motorKv: 160,
+    motorResistance: 0.178,
+    motorIdleCurrent: 0.5
+  },
+  rows: [
+    [40, 2930, 1444, 2.64, 126, 0.33],
+    [42, 3047, 1563, 2.95, 141, 0.36],
+    [44, 3226, 1760, 3.38, 161, 0.40],
+    [46, 3322, 1875, 3.78, 180, 0.43],
+    [48, 3426, 2006, 4.17, 199, 0.46],
+    [50, 3521, 2125, 4.52, 215, 0.48],
+    [52, 3621, 2249, 4.88, 233, 0.51],
+    [54, 3709, 2355, 5.26, 251, 0.53],
+    [56, 3812, 2488, 5.68, 270, 0.56]
   ]
 }].map(set => ({
   ...set,
-  rows: set.rows.map(([throttle, rpm, thrustG, current, power]) => ({
+  rows: set.rows.map(([throttle, rpm, thrustG, current, power, torque]) => ({
     throttle,
     rpm,
     thrustN: thrustG / 1000 * 9.80665,
     current,
     voltage: set.voltage,
     electricalPower: power,
-    shaftPower: null
+    // Shaft power from the measured torque when the table has it: P = τ·ω.
+    shaftPower: Number.isFinite(torque) ? torque * rpm * Math.PI / 30 : null
   }))
 }));

@@ -1,4 +1,7 @@
 import {
+  inflowFactors
+} from "./bemt.js";
+import {
   maximumTipSpeed
 } from "./calculation-tools.js";
 import {
@@ -60,10 +63,14 @@ export const dronePresets = {
     diameter: 5.1,
     // 0.95: a three-blade 5.1 × 4.7 FPV propeller with coefficients fitted to T-MOTOR F60 PRO V + T5147 bench
     // data. The two-blade fit gave about half the thrust, so the racer had a thrust-to-weight of 3 instead of ~10.
+    // 0.9.7: refitted on the whole table, 20 to 100% throttle, with equal weight on every row (before only 20% and
+    // 40%; at full throttle the thrust came out 4% low and at 80% 6% low). Now the thrust is within 7% on every row
+    // and 3% on average, the power within 9% and 3.5% on average. Ct still grows with RPM in the table (Reynolds
+    // number), which a constant coefficient cannot follow: +7% at 20% throttle, -3% at full throttle.
     pitch: 4.7,
     calibratedProps: true,
-    ct: 0.202,
-    cp: 0.132,
+    ct: 0.2052,
+    cp: 0.1351,
     batteryCRating: 75,
     dragArea: 0.026,
     dragCoefficient: 0.72,
@@ -88,14 +95,21 @@ export const dronePresets = {
     frameSize: 920,
     rotors: 6,
     diameter: 21,
-    pitch: 7,
+    // 0.9.7: the T-MOTOR P21 × 6.3 carbon propeller with Ct and Cp from its test table, which has a torque column, so
+    // the propeller power is measured without any motor model. The 0.95 values came from the general formula for a
+    // 21 × 7 and gave 23% more thrust and 55% more power at the same RPM (bug 17).
+    pitch: 6.3,
+    calibratedProps: true,
+    ct: 0.0618,
+    cp: 0.01685,
     dragArea: 0.27,
     dragCoefficient: 1.08,
-    propEfficiency: 84,
-    rpm: 3400,
-    // 0.95: full throttle of a Kv 150 motor with a 21-inch propeller on 12S. T-MOTOR MN6007II KV160 with P21×6.3
-    // reaches 5 716 RPM at 47.3 V (75% of Kv × U); the datasheet model gives 5 270 to 5 420 RPM for this preset.
-    maxRpm: 5300,
+    propEfficiency: 100,
+    // Same thrust reserve at the commanded speed as in 0.95: the new propeller needs 11% more RPM for the same thrust.
+    rpm: 3800,
+    // Full throttle of this Kv 150 motor with the P21 × 6.3 by its datasheet model: 5 700 RPM. For comparison,
+    // T-MOTOR MN6007II KV160 with the same propeller reaches 5 716 RPM at 47.3 V.
+    maxRpm: 5700,
     motorMaxPower: 880,
     motorEfficiency: 87,
     voltage: 44.4,
@@ -161,6 +175,8 @@ export const baseDefaults = {
   ct: 0.091,
   cp: 0.0223,
   motorModel: "rated",
+  // 0.97: "bemt" makes thrust and power of the propellers depend on the airflow through them (blade element theory).
+  rotorModel: "static",
   calibratedProps: false,
   batteryCells: 0,
   batteryChemistry: "lipo",
@@ -416,6 +432,54 @@ export function propCoefficients(pitchRatio) {
   };
 }
 
+// 0.97: airflow through the propellers of a drone holding its position in wind, and what it does to the
+// coefficients. The drone leans into the wind by the same angle as in calculate(); the wind then crosses the disk
+// edgewise (V cos tilt) and passes through it (V sin tilt, minus an updraft). The hover RPM is found again with the
+// new thrust coefficient, three passes are enough.
+export function rotorInflow(p, rho, weight, diameterM, ctStatic, pitchRatio, options = {}) {
+  const windSpeed = options.windSpeed ?? p.windSpeed;
+  const verticalWind = options.verticalWind ?? p.verticalWind;
+  const effectiveCd = p.dragCoefficient * (1 + p.rainRate * 0.003 + (p.icing === "moderate" ? 0.16 : p.icing ===
+    "trace" ? 0.06 : 0));
+  const areas = dragAreas(p, options.windDirection ?? p.windDirection);
+  const areaAtTilt = radians => areas.imported ? areas.frontal * Math.abs(Math.cos(radians)) + areas.top *
+    Math.abs(Math.sin(radians)) : p.dragArea * (1 + 0.55 * Math.sin(radians));
+  const vertical = Math.max(0, weight - 0.5 * rho * effectiveCd * areas.top * verticalWind * Math.abs(
+    verticalWind));
+  let area = areas.frontal,
+    tilt = 0;
+  for (let i = 0; i < 32; i++) {
+    tilt = Math.atan2(0.5 * rho * effectiveCd * area * windSpeed ** 2, vertical);
+    const next = areaAtTilt(tilt);
+    if (Math.abs(next - area) < 1e-10) break;
+    area = (next + area) / 2;
+  }
+  const thrust = Math.hypot(vertical, 0.5 * rho * effectiveCd * area * windSpeed ** 2) / Math.max(1, p.rotors);
+  const vEdge = Math.abs(windSpeed * Math.cos(tilt) + verticalWind * Math.sin(tilt));
+  const vAxial = windSpeed * Math.sin(tilt) - verticalWind * Math.cos(tilt);
+  let factors = {
+      thrust: 1,
+      power: 1
+    },
+    rpm = 0;
+  for (let pass = 0; pass < 3; pass++) {
+    const n = Math.sqrt(thrust / Math.max(1e-9, ctStatic * factors.thrust * rho * diameterM ** 4));
+    rpm = n * 60;
+    const tipSpeed = Math.max(1, Math.PI * diameterM * n);
+    factors = inflowFactors(pitchRatio, vEdge / tipSpeed, vAxial / tipSpeed);
+  }
+  const tipSpeed = Math.max(1, Math.PI * diameterM * rpm / 60);
+  return {
+    ...factors,
+    tilt: tilt * 180 / Math.PI,
+    vEdge,
+    vAxial,
+    mu: vEdge / tipSpeed,
+    lambda: vAxial / tipSpeed,
+    hoverRpm: rpm
+  };
+}
+
 export function calculate(parameters, options = {}) {
   const p = {
     ...baseDefaults,
@@ -440,9 +504,14 @@ export function calculate(parameters, options = {}) {
   const rainEfficiency = clamp(1 - p.rainRate * 0.0015, 0.86, 1);
   const surfaceEfficiency = p.propEfficiency / 100 * icingEfficiency(p.icing) * rainEfficiency;
   const coefficients = propCoefficients(pitchRatio);
-  const thrustCoefficient = (p.calibratedProps ? p.ct : coefficients.ct) * surfaceEfficiency;
-  const powerCoefficient = (p.calibratedProps ? p.cp : coefficients.cp) / clamp(surfaceEfficiency,
+  const staticThrustCoefficient = (p.calibratedProps ? p.ct : coefficients.ct) * surfaceEfficiency;
+  const staticPowerCoefficient = (p.calibratedProps ? p.cp : coefficients.cp) / clamp(surfaceEfficiency,
     0.5, 1);
+  // 0.97: with the blade element model the coefficients follow the airflow at the hover point in wind.
+  const rotorFlow = p.rotorModel === "bemt" ? rotorInflow(p, rho, weight, diameterM, staticThrustCoefficient,
+    pitchRatio, options) : null;
+  const thrustCoefficient = staticThrustCoefficient * (rotorFlow?.thrust ?? 1);
+  const powerCoefficient = staticPowerCoefficient * (rotorFlow?.power ?? 1);
   const motorEfficiency = clamp(p.motorEfficiency / 100, 0.35, 0.98);
   const motorHealths = Array.from({
     length: p.rotors
@@ -671,6 +740,7 @@ export function calculate(parameters, options = {}) {
     dragAreas: areas,
     thrustCoefficient,
     powerCoefficient,
+    rotorFlow,
     motorHealths,
     motorEfficiencies,
     shaftPowerLimits,

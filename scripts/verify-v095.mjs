@@ -73,7 +73,8 @@ const base = { ...physics.baseDefaults }, report = { version: '0.95.0-beta' };
   assert(tw > 6 && tw < 12, `racing T/W ${tw}`);
   // Full throttle against a published point: T-MOTOR MN6007II KV160, P21×6.3, 47.31 V, 100%: 5 716 RPM.
   const hex = { ...base, ...physics.dronePresets.industrialHex, dronePreset: 'industrialHex' };
-  const bench = physics.calculate({ ...hex, motorModel: 'datasheet', motorKv: 160, motorResistance: 0.178, motorIdleCurrent: 0.5, voltage: 47.31, pitch: 6.3, maxRpm: 99999, rpm: 99999, windSpeed: 0, gusts: 0 });
+  // 0.9.7: pinned to the propeller assumption of 0.95 (general formula, 84%); the measured P21 × 6.3 is checked in verify-v097.
+  const bench = physics.calculate({ ...hex, calibratedProps: false, propEfficiency: 84, motorModel: 'datasheet', motorKv: 160, motorResistance: 0.178, motorIdleCurrent: 0.5, voltage: 47.31, pitch: 6.3, maxRpm: 99999, rpm: 99999, windSpeed: 0, gusts: 0 });
   near(bench.rpmPowerLimit / 5716, 1, 0.05, 'MN6007II full-throttle RPM');
   const hexDatasheet = physics.calculate({ ...hex, motorModel: 'datasheet', maxRpm: 99999, rpm: 99999, windSpeed: 0, gusts: 0 });
   near(hex.maxRpm / hexDatasheet.rpmPowerLimit, 1, 0.05, 'hex RPM cap against its own motor');

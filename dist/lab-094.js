@@ -1,12 +1,24 @@
 // 0.94: model check against measurements, live temperatures with a forecast, overload demonstrations
 // and motor failure in flight. Installed by the workbench, which supplies its helpers and the app API.
 import {
+  parseBinaryLog,
+  isULog,
+  isDataflash
+} from './flight-logs.js';
+import {
+  rotorPerformance,
+  genericGeometry
+} from './bemt.js';
+import {
   benchReferences
 } from './reference-data.js';
 import {
   parseMeasurementCSV,
   compareBench,
   fitPropeller,
+  sizeFromName,
+  batteryOnLog,
+  fitBatteryResistance,
   compareFlightLog
 } from './validation.js';
 import {
@@ -62,6 +74,7 @@ export function installLab094(api, h) {
     k,
     button,
     fmt,
+    rowCount,
     toast,
     escape
   } = h;
@@ -94,7 +107,7 @@ export function installLab094(api, h) {
   panel.innerHTML =
     `<header class="lab-heading"><span class="panel-label">09 / VALIDATION</span><h2>${k('Does the model match measurements?')}</h2><p>${k('Published bench tables and your own measurements, compared with the model at the same speeds. A model is only as good as its check against real data.')}</p></header>` +
     `<div class="lab-card"><h3>${k('Published bench data')}</h3><label>${k('Data set')}<select id="v94Set">${benchReferences.map(s => `<option value="${s.id}">${escape(s.label)}</option>`).join('')}</select></label><output id="v94SetSummary" class="result-ribbon"></output><div class="v94-charts"><canvas id="v94SetCanvas" class="lab-chart" aria-label="${escape(L('Thrust: measured and model'))}"></canvas><canvas id="v94SetPowerCanvas" class="lab-chart" aria-label="${escape(L('Electrical power: measured and model'))}"></canvas></div><div class="v94-legend"><span class="v94-key accent"></span>${k('thrust, model')}<span class="v94-key accent dot"></span>${k('thrust, measured')}<span class="v94-key blue"></span>${k('power, model')}<span class="v94-key blue dot"></span>${k('power, measured')}</div><div id="v94SetTable"></div><p class="lab-note" id="v94SetSource"></p><p class="lab-note">${k('The tests do not state the air density, so 20 °C at sea level is assumed. Power is the electrical input from the supply, so the ESC is included. The model uses its default propeller fit; the three-blade propeller is outside that fit, which the large error shows. Use your own data and the fit below for such propellers.')}</p></div>` +
-    `<div class="lab-card"><h3>${k('Your measurements · CSV')}</h3><p>${k('Bench table: RPM and thrust, plus voltage and current or electrical power. Flight log: time, voltage and current (Betaflight and ArduPilot exports work). Separator: comma, semicolon or tab.')}</p><div class="lab-actions"><label class="button file-button">${k('Open CSV')}<input id="v94File" type="file" accept=".csv,.txt,text/csv"></label>${button('v94Check', 'Check')}${button('v94BenchTemplate', 'Bench template')}${button('v94LogTemplate', 'Log template')}</div><textarea id="v94Text" class="v94-text" rows="6" spellcheck="false" aria-label="${escape(L('Measurements · CSV'))}" placeholder="RPM,Thrust (g),Voltage (V),Current (A)"></textarea><output id="v94Result" class="result-ribbon" hidden></output><canvas id="v94Canvas" class="lab-chart" hidden aria-label="${escape(L('Your measurements and the model'))}"></canvas><div id="v94Table"></div><div class="lab-actions" id="v94FitActions" hidden>${button('v94Fit', 'Fit Ct and Cp')}${button('v94Apply', 'Apply to my drone', 'disabled')}</div><output id="v94FitResult" class="result-ribbon" hidden></output><p class="lab-note">${k('The check uses the propeller, motor and air of the current settings. Set the temperature and altitude of your test first. A flight log is compared with the hover power of the current drone and weather.')}</p></div>` +
+    `<div class="lab-card"><h3>${k('Your measurements · CSV')}</h3><p>${k('Bench table: RPM and thrust, plus voltage and current or electrical power. Flight log: time, voltage and current (Betaflight and ArduPilot exports work). Separator: comma, semicolon or tab.')}</p><p class="lab-note">${k('T-MOTOR tables can be pasted as copied from the product page; a torque column gives the shaft power directly. UIUC files (static test, wind tunnel run, blade geometry), ArduPilot .bin and PX4 .ulg logs open as they are.')}</p><div class="lab-actions"><label class="button file-button">${k('Open CSV or log')}<input id="v94File" type="file" accept=".csv,.txt,.bin,.ulg,text/csv"></label>${button('v94Check', 'Check')}${button('v94BenchTemplate', 'Bench template')}${button('v94LogTemplate', 'Log template')}</div><textarea id="v94Text" class="v94-text" rows="6" spellcheck="false" aria-label="${escape(L('Measurements · CSV'))}" placeholder="RPM,Thrust (g),Voltage (V),Current (A)"></textarea><output id="v94Result" class="result-ribbon" hidden></output><canvas id="v94Canvas" class="lab-chart" hidden aria-label="${escape(L('Your measurements and the model'))}"></canvas><div id="v94Table"></div><div class="lab-actions" id="v94FitActions" hidden>${button('v94Fit', 'Fit Ct and Cp')}${button('v94Apply', 'Apply to my drone', 'disabled')}</div><output id="v94FitResult" class="result-ribbon" hidden></output><p class="lab-note">${k('The check uses the propeller, motor and air of the current settings. Set the temperature and altitude of your test first. A flight log is compared with the hover power of the current drone and weather.')}</p></div>` +
     `<div class="lab-card"><h3>${k('Motor efficiency along the propeller curve')}</h3><canvas id="v94EffCanvas" class="lab-chart" aria-label="${escape(L('Motor efficiency and current versus RPM'))}"></canvas><div class="v94-legend"><span class="v94-key accent"></span>${k('efficiency, %')}<span class="v94-key blue"></span>${k('current, A')}</div><output id="v94EffNote" class="result-ribbon"></output><p class="lab-note">${k('Datasheet model: current = torque / Kt + I0, voltage = speed / Kv + current × R. Losses are copper I²R plus iron I0 × back EMF. Efficiency is low at small loads, where the idle loss dominates, and falls again at high current, where copper losses grow with the square of the current.')}</p></div>`;
 
   function benchSetup(set) {
@@ -183,12 +196,18 @@ export function installLab094(api, h) {
   $('v94Set').addEventListener('change', renderSet);
 
   let measured = null,
-    lastFit = null;
+    lastFit = null,
+    lastFileName = '',
+    binaryLog = null;
   const csvError = e => L(({
     'csv-empty': 'The file is empty.',
     'csv-columns': 'Columns not found: a bench table needs RPM and thrust, a log needs time, voltage and current.',
+    'uiuc-values': 'The numbers do not look like a UIUC file: CT, CP or J are out of range.',
     'csv-rows': 'Too few rows with numbers.',
     'log-idle': 'The log has no samples with current above 0.5 A.',
+    'log-format': 'This is not an ArduPilot .bin or PX4 .ulg log.',
+    'log-battery': 'No battery voltage and current in the log (ArduPilot BAT or BATT, PX4 battery_status).',
+    'log-current': 'The log has the battery voltage but not the current: there is no current sensor or it is off (PX4 writes -1 A). Power and the battery check need the current.',
     'log-time': 'The time column does not grow.'
   })[e?.message] || 'Check measurements');
 
@@ -198,7 +217,9 @@ export function installLab094(api, h) {
     $('v94Apply').disabled = true;
     lastFit = null;
     try {
-      measured = parseMeasurementCSV($('v94Text').value);
+      // 0.9.7: a binary log stays parsed while its summary line is in the text box.
+      measured = binaryLog && $('v94Text').value === binaryLog.summary ? binaryLog : parseMeasurementCSV($('v94Text')
+        .value);
     } catch (e) {
       measured = null;
       $('v94Result').hidden = false;
@@ -210,10 +231,133 @@ export function installLab094(api, h) {
     const p = getParameters();
     $('v94Result').hidden = false;
     $('v94Canvas').hidden = false;
+    // 0.9.7: UIUC files. A static test and a blade geometry give coefficients to apply; a wind tunnel run is compared
+    // with the blade element model for the same size.
+    if (measured.kind.startsWith('uiuc')) {
+      const size = sizeFromName(lastFileName) || {
+        diameter: p.diameter,
+        pitch: p.pitch
+      };
+      measured.size = size;
+      const D = size.diameter * 0.0254;
+      if (measured.kind === 'uiuc-static') {
+        const ct = measured.rows.map(r => r.ct),
+          cp = measured.rows.map(r => r.cp);
+        $('v94Result').textContent =
+          `${L('UIUC static test')} · ${rowCount(measured.rows.length)} · CT ${fmt(Math.min(...ct), 4)} … ${fmt(Math.max(...ct), 4)} · CP ${fmt(Math.min(...cp), 4)} … ${fmt(Math.max(...cp), 4)} · ${fmt(size.diameter, 1)} × ${fmt(size.pitch, 1)}″`;
+        drawLineChart($('v94Canvas'), {
+          series: [{
+            points: measured.rows.map(r => ({
+              x: r.rpm,
+              y: r.ct
+            }))
+          }, {
+            points: measured.rows.map(r => ({
+              x: r.rpm,
+              y: r.cp
+            })),
+            tone: 'blue',
+            dashed: true
+          }],
+          yMin: 0,
+          xLabel: 'RPM',
+          yLabel: 'CT / CP',
+          xFormat: v => fmt(v, 0),
+          yFormat: v => fmt(v, 3)
+        });
+        $('v94Table').innerHTML = '';
+        $('v94FitActions').hidden = false;
+      } else if (measured.kind === 'uiuc-sweep') {
+        const blade = {
+          diameterM: D,
+          blades: 2,
+          stations: genericGeometry(size.diameter, size.pitch)
+        };
+        const model = measured.rows.map(r => rotorPerformance(blade, {
+          rpm: 5000,
+          vAxial: r.j * 5000 / 60 * D
+        }));
+        const positive = measured.rows.map((r, i) => [r, model[i]]).filter(([r]) => r.ct > 0.02);
+        const err = key => positive.reduce((sum, [r, m]) => sum + Math.abs(m[key] / r[key] - 1), 0) / Math.max(1,
+          positive.length) * 100;
+        $('v94Result').textContent =
+          `${L('UIUC wind tunnel run')} · ${rowCount(measured.rows.length)} · ${L('blade element model for')} ${fmt(size.diameter, 1)} × ${fmt(size.pitch, 1)}″: CT ${L('mean error')} ${fmt(err('ct'), 1)}%, CP ${fmt(err('cp'), 1)}%`;
+        drawLineChart($('v94Canvas'), {
+          series: [{
+            points: model.map((m, i) => ({
+              x: measured.rows[i].j,
+              y: m.ct
+            }))
+          }, {
+            points: measured.rows.map(r => ({
+              x: r.j,
+              y: r.ct,
+              dot: true
+            })),
+            width: 0.01
+          }, {
+            points: model.map((m, i) => ({
+              x: measured.rows[i].j,
+              y: m.cp
+            })),
+            tone: 'blue',
+            dashed: true
+          }, {
+            points: measured.rows.map(r => ({
+              x: r.j,
+              y: r.cp,
+              dot: true
+            })),
+            tone: 'blue',
+            width: 0.01
+          }],
+          xLabel: 'J',
+          yLabel: 'CT / CP',
+          xFormat: v => fmt(v, 2),
+          yFormat: v => fmt(v, 3)
+        });
+        $('v94Table').innerHTML = `<p class="lab-note">${k('Lines: blade element model with a typical blade of this size (no geometry file). Dots: the wind tunnel. Open the geometry file of the same propeller to use its real blade.')}</p>`;
+      } else {
+        const hover = calculate(p).hoverRpm || 5000;
+        const perf = rotorPerformance({
+          diameterM: D,
+          blades: 2,
+          stations: measured.rows
+        }, {
+          rpm: hover
+        });
+        measured.bemt = perf;
+        $('v94Result').textContent =
+          `${L('Blade geometry')} · ${measured.rows.length} ${L('stations')} · ${L('blade element model at')} ${fmt(hover, 0)} RPM: CT ${fmt(perf.ct, 4)}, CP ${fmt(perf.cp, 4)}`;
+        drawLineChart($('v94Canvas'), {
+          series: [{
+            points: measured.rows.map(r => ({
+              x: r.x,
+              y: r.c
+            }))
+          }, {
+            points: measured.rows.map(r => ({
+              x: r.x,
+              y: r.beta / 100
+            })),
+            tone: 'blue',
+            dashed: true
+          }],
+          yMin: 0,
+          xLabel: 'r/R',
+          yLabel: `c/R · β/100`,
+          xFormat: v => fmt(v, 2),
+          yFormat: v => fmt(v, 2)
+        });
+        $('v94Table').innerHTML = '';
+        $('v94FitActions').hidden = false;
+      }
+      return;
+    }
     if (measured.kind === 'bench') {
       const result = compareBench(p, measured.rows);
       $('v94Result').textContent =
-        `${L('Bench table')} · ${measured.rows.length} ${L('rows')} · ${L('Thrust')}: ${L('mean error')} ${fmt(result.thrustMAE, 1)}%` +
+        `${L('Bench table')} · ${rowCount(measured.rows.length)} · ${L('Thrust')}: ${L('mean error')} ${fmt(result.thrustMAE, 1)}%` +
         (result.powerMAE === null ? '' : ` · ${L('Electrical power')}: ${L('mean error')} ${fmt(result.powerMAE, 1)}%`);
       drawLineChart($('v94Canvas'), {
         series: [{
@@ -245,7 +389,17 @@ export function installLab094(api, h) {
     } else {
       const log = compareFlightLog(p, measured.rows);
       $('v94Result').textContent =
-        `${L('Flight log')} · ${seconds(log.duration)} · ${L('average power')} ${fmt(log.averagePower, 0)} ${u('W')} · ${fmt(log.energyWh, 1)} ${u('Wh')} · ${fmt(log.chargeAh * 1000, 0)} ${u('mAh')} · ${L('model hover')} ${fmt(log.modelPower, 0)} ${u('W')} (${signed(log.difference)})`;
+        `${L('Flight log')} · ${seconds(log.duration)} · ${L('average power')} ${fmt(log.averagePower, 0)} ${u('W')} · ${fmt(log.energyWh, 1)} ${u('Wh')} · ${fmt(log.chargeAh * 1000, 0)} ${u('mAh')} · ${L('model hover')} ${fmt(log.modelPower, 0)} ${u('W')} (${signed(log.difference)})` +
+        // 0.9.7: a log far below the hover power is a drone on the ground or another drone, not a check of the model.
+        (log.averagePower < 0.3 * log.modelPower ? ` · ${L('the log power is far below the model hover: is this a flight of the drone in the settings?')}` : '') +
+        (() => {
+          // 0.9.7: motor speed from the log (ESC telemetry) against the model's hover speed.
+          const spinning = measured.rows.filter(r => r.rpm > 100 && r.current > 0.5);
+          if (spinning.length < 3) return '';
+          const average = spinning.reduce((sum, r) => sum + r.rpm, 0) / spinning.length;
+          const hover = calculate(p).hoverRpm;
+          return ` · ${fmt(average, 0)} ${L('rpm')} (${L('model hover')} ${fmt(hover, 0)}, ${signed((hover / average - 1) * 100)})`;
+        })();
       drawLineChart($('v94Canvas'), {
         series: [{
           points: log.series.map(r => ({
@@ -265,16 +419,120 @@ export function installLab094(api, h) {
         xFormat: v => fmt(v, 0),
         yFormat: v => fmt(v, 0)
       });
-      $('v94Table').innerHTML = `<p class="lab-note">${k('A flight log includes climbs, turns and wind, so it is usually above the hover power. A log of a calm hover is the fairest check.')}</p>`;
+      $('v94Table').innerHTML = `<p class="lab-note">${k('A flight log includes climbs, turns and wind, so it is usually above the hover power. A log of a calm hover is the fairest check.')}</p>` +
+        `<h4>${k('Battery model along this flight')}</h4><canvas id="v97LogVoltage" class="lab-chart" aria-label="${escape(L('Measured and model voltage'))}"></canvas><div class="v94-legend"><span class="v94-key accent"></span>${k('model')}<span class="v94-key blue"></span>${k('measured')}</div><output id="v97LogBattery" class="result-ribbon"></output><div class="lab-actions">${button('v97LogFit', 'Fit the battery resistance')}${button('v97LogApply', 'Apply to my drone', 'disabled')}</div>`;
+      renderLogBattery();
     }
   }
+  let lastBatteryFit = null;
+
+  function renderLogBattery(scale = 1) {
+    if (measured?.kind !== 'log' || !$('v97LogVoltage')) return;
+    try {
+      const run = batteryOnLog(getParameters(), measured.rows, scale);
+      $('v97LogVoltage').hidden = false;
+      const step = Math.max(1, Math.ceil(run.series.length / 400));
+      const points = run.series.filter((_, i) => i % step === 0);
+      drawLineChart($('v97LogVoltage'), {
+        series: [{
+          points: points.map(r => ({
+            x: r.time,
+            y: r.model
+          }))
+        }, {
+          points: points.map(r => ({
+            x: r.time,
+            y: r.measured
+          })),
+          tone: 'blue',
+          dashed: true
+        }],
+        xLabel: `${L('time')} · ${L('s')}`,
+        yLabel: `${L('voltage')} · ${u('V')}`,
+        xFormat: v => fmt(v, 0),
+        yFormat: v => fmt(v, 1)
+      });
+      $('v97LogBattery').textContent =
+        `${L('Voltage error')}: RMS ${fmt(run.rms, 2)} ${u('V')}, ${L('mean')} ${signed(run.bias / Math.max(1e-9, run.series[0]?.measured || 1) * 100)} · ${L('charge')} ${fmt(run.startSoc, 0)}% → ${fmt(run.endSoc, 0)}% · ${L('pack resistance')} ${fmt(run.resistance * 1000, 0)} ${u('mΩ')}`;
+      $('v97LogFit').disabled = false;
+      return true;
+    } catch (error) {
+      $('v97LogFit').disabled = true;
+      $('v97LogApply').disabled = true;
+      $('v97LogVoltage').hidden = true;
+      $('v97LogBattery').textContent = cellsMessage(error) || String(error?.message || error);
+      if (!error?.user) console.warn(error);
+      return false;
+    }
+  }
+  // "12,4 V at rest fits 3S or 4S, the settings have 6S".
+  function cellsMessage(error) {
+    if (error?.message !== 'log-cells') return '';
+    const volts = `${fmt(error.packVoltage, 1)} ${u('V')}`;
+    if (!error.fit.length) return L('The log voltage at rest ({v}) fits no pack of this chemistry. Check the chemistry in the battery settings.').replace('{v}', volts);
+    const fit = error.fit.length === 1 ? `${error.fit[0]}S` : `${error.fit[0]}S–${error.fit.at(-1)}S`;
+    return L('The log voltage at rest ({v}) fits a {fit} pack, the settings have {cells}S. Set this pack in the battery settings, then the model can be compared.')
+      .replace('{v}', volts).replace('{fit}', fit).replace('{cells}', error.cells);
+  }
+  document.addEventListener('click', event => {
+    if (event.target?.closest?.('#v97LogFit') && !$('v97LogFit').disabled && measured?.kind === 'log') {
+      try {
+        lastBatteryFit = fitBatteryResistance(getParameters(), measured.rows);
+      } catch (error) {
+        lastBatteryFit = null;
+        renderLogBattery();
+        return;
+      }
+      if (!renderLogBattery(lastBatteryFit.scale)) return;
+      $('v97LogBattery').textContent +=
+        ` · ${L('fitted')}: ${fmt(lastBatteryFit.resistance * 1000, 0)} ${u('mΩ')} (RMS ${fmt(lastBatteryFit.rmsBefore, 2)} → ${fmt(lastBatteryFit.rmsAfter, 2)} ${u('V')})`;
+      $('v97LogApply').disabled = !(lastBatteryFit.resistance > 0.001 && lastBatteryFit.resistance < 0.5);
+    }
+    if (event.target?.closest?.('#v97LogApply') && !$('v97LogApply').disabled && lastBatteryFit) {
+      try {
+        applyParameters({
+          batteryResistance: Math.round(lastBatteryFit.resistance * 10000) / 10000
+        });
+        api.invalidate();
+        toast('Design updated');
+      } catch (error) {
+        console.warn(error);
+        toast('Value outside control range');
+      }
+    }
+  });
   $('v94Check').addEventListener('click', checkMeasurements);
+  // Text typed or pasted by hand has no file name to take the propeller size from.
+  $('v94Text').addEventListener('input', () => lastFileName = '');
   $('v94File').addEventListener('change', async event => {
     const file = event.target.files?.[0];
     if (!file) return;
-    if (file.size > 20e6) return toast('File is too large');
-    $('v94Text').value = await file.text();
+    const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+    const binary = isULog(head) || isDataflash(head);
+    if (file.size > (binary ? 300e6 : 20e6)) return toast('File is too large');
+    lastFileName = file.name;
+    binaryLog = null;
     event.target.value = '';
+    if (binary) {
+      try {
+        binaryLog = parseBinaryLog(await file.arrayBuffer());
+        binaryLog.summary =
+          `# ${L('{source} log').replace('{source}', binaryLog.source)} · ${file.name} · ${rowCount(binaryLog.rows.length)} · ${binaryLog.messages.join(', ')}`;
+        $('v94Text').value = binaryLog.summary;
+      } catch (error) {
+        // Nothing of the previous file stays on the screen.
+        measured = null;
+        lastFit = null;
+        $('v94Text').value = '';
+        $('v94Result').hidden = false;
+        $('v94Result').textContent = csvError(error);
+        $('v94Canvas').hidden = true;
+        $('v94Table').innerHTML = '';
+        $('v94FitActions').hidden = true;
+        $('v94FitResult').hidden = true;
+        return;
+      }
+    } else $('v94Text').value = await file.text();
     checkMeasurements();
   });
   const benchTemplate =
@@ -285,19 +543,49 @@ export function installLab094(api, h) {
   $('v94LogTemplate').addEventListener('click', () => download('drone-weather-lab-log-template.csv', logTemplate,
     'text/csv'));
   $('v94Fit').addEventListener('click', () => {
+    // 0.9.7: coefficients straight from a UIUC static test (the rows within 30% of the hover speed, or all rows)
+    // or from the blade element model of a UIUC blade geometry.
+    if (measured?.kind === 'uiuc-static' || measured?.kind === 'uiuc-geometry') {
+      const hover = calculate(getParameters()).hoverRpm || 5000;
+      let ct, cp;
+      if (measured.kind === 'uiuc-static') {
+        const near = measured.rows.filter(r => Math.abs(r.rpm / hover - 1) <= 0.3);
+        const use = near.length ? near : measured.rows;
+        ct = use.reduce((sum, r) => sum + r.ct, 0) / use.length;
+        cp = use.reduce((sum, r) => sum + r.cp, 0) / use.length;
+      } else {
+        ct = measured.bemt.ct;
+        cp = measured.bemt.cp;
+      }
+      lastFit = {
+        ct,
+        cp,
+        figureOfMerit: ct ** 1.5 / (cp * Math.sqrt(Math.PI / 2)),
+        size: measured.size
+      };
+      $('v94FitResult').hidden = false;
+      $('v94FitResult').textContent =
+        `Ct ${fmt(ct, 4)} · Cp ${fmt(cp, 4)} · ${L('figure of merit')} ${fmt(lastFit.figureOfMerit, 2)} · ${fmt(measured.size.diameter, 1)} × ${fmt(measured.size.pitch, 1)}″`;
+      $('v94Apply').disabled = !(ct >= 0.02 && ct <= 0.3 && cp >= 0.005 && cp <= 0.15);
+      return;
+    }
     if (measured?.kind !== 'bench') return;
     lastFit = fitPropeller(getParameters(), measured.rows);
     $('v94FitResult').hidden = false;
     $('v94FitResult').textContent = lastFit.cp ?
       `Ct ${fmt(lastFit.ct, 4)} · Cp ${fmt(lastFit.cp, 4)} · ${L('figure of merit')} ${fmt(lastFit.figureOfMerit, 2)} · R² ${fmt(lastFit.thrustR2, 3)} / ${fmt(lastFit.powerR2, 3)}${lastFit.shaftMeasured ? '' : ` · ${L('shaft power estimated from the electrical power and the motor model')}`}` :
       `Ct ${fmt(lastFit.ct, 4)} · R² ${fmt(lastFit.thrustR2, 3)} · ${L('Cp needs power in the table')}`;
-    $('v94Apply').disabled = !(lastFit.cp && lastFit.ct >= 0.02 && lastFit.ct <= 0.2 && lastFit.cp >= 0.005 && lastFit
+    $('v94Apply').disabled = !(lastFit.cp && lastFit.ct >= 0.02 && lastFit.ct <= 0.3 && lastFit.cp >= 0.005 && lastFit
       .cp <= 0.15);
   });
   $('v94Apply').addEventListener('click', () => {
     if (!lastFit?.cp) return;
     try {
       applyParameters({
+        ...(lastFit.size ? {
+          diameter: lastFit.size.diameter,
+          pitch: lastFit.size.pitch
+        } : {}),
         ct: Math.round(lastFit.ct * 1e4) / 1e4,
         cp: Math.round(lastFit.cp * 1e4) / 1e4,
         propEfficiency: 100,
@@ -305,7 +593,8 @@ export function installLab094(api, h) {
       });
       api.invalidate();
       toast('Design updated');
-    } catch {
+    } catch (error) {
+      console.warn(error);
       toast('Coefficients outside supported range');
     }
   });

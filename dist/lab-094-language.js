@@ -63,7 +63,7 @@ export const v094LabText = {
   'rows': ['строк', 'filas'],
   'Flight log': ['Журнал полёта', 'Registro de vuelo'],
   'average power': ['средняя мощность', 'potencia media'],
-  'model hover': ['модель, висение', 'modelo, estacionario'],
+  'model hover': ['висение по модели', 'estacionario según el modelo'],
   'A flight log includes climbs, turns and wind, so it is usually above the hover power. A log of a calm hover is the fairest check.': [
     'В журнале полёта есть подъёмы, повороты и ветер, поэтому средняя мощность обычно выше мощности висения. Честнее всего сравнивать журнал спокойного висения.',
     'Un registro de vuelo incluye subidas, giros y viento, así que suele quedar por encima de la potencia en estacionario. Lo más justo es comparar un estacionario en calma.'

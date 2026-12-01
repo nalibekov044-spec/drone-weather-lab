@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.7 Beta
+
+Terrain, CAD and everyday comfort. Details, sources and the list of unfinished parts: docs/CHANGES-0.9.7.md.
+
+- Terrain around the forecast place (Copernicus DEM 90 m through Open-Meteo): a relief map and a profile, plus wind speed-up over ridges, hills and escarpments by Taylor and Lee (1984). There is a warning behind steep crests.
+- Weather: shows the forecast age, works without internet using the last forecast, shows wind in km/h and knots, and changes the time without loading the forecast again.
+- CAD: 3MF assemblies from Bambu Studio and PrusaSlicer, protection against damaged archives and zip bombs, closed meshes after simplification, and part mass with walls that can be added to the drone.
+- Propeller (beta, off by default): a blade element model checked against UIUC wind tunnel data for four APC propellers.
+- Interface: undo and redo, changed-setting marks, saved places, projects in the drone list, an About window, a 20 FPS mode and a phone layout.
+- Fixed: a crash from a built-in object name used as a battery chemistry, and spreadsheet formulas in CSV cells that start with a tab or a line break.
+- CFD: a rotor disk that misses the grid no longer stops the run, convergence is measured on the last step, one mass balance is used everywhere, swirl on sparse disks is guarded, LES clamps τ instead of stopping, and vorticity is computed at the walls.
+- Errors: weather and terrain failures are told apart (no internet, service refusal, format, calculation). The balance panel, the flow slice and the CAD loader show the real reason.
+- Presets: the hexacopter propeller is the measured T-MOTOR P21 × 6.3 (thrust within 0.71% of the table instead of +23%; hover 545 W instead of 616 W). The racer is fitted to the whole T5147 table, 20 to 100% throttle (thrust error 3.3% on average). The CT slider reaches 0.3 and the steps are finer.
+- Propellers and motors: a database of 7 propellers and 4 motors with sources, a Kv card and a motor efficiency map. T-MOTOR tables pasted from the website and UIUC files open in the validation tab.
+- Battery: Wh/kg, charging time (CC-CV), preheating before a cold flight, your own discharge curve and a hint for 2P and 3P packs.
+- Flight logs: ArduPilot .bin and PX4 .ulg with power, RPM, speed, altitude and the battery model against the logged voltage, plus a fitted pack resistance. Betaflight through CSV. The reader matches pyulog and pymavlink on their public sample logs.
+- Charts show the values under the pointer, the comparison tab has a table of all drone types, and a thrust-to-weight below 2 is highlighted.
+- Checks: `verify-all` no longer rewrites the archived results of older versions.
+
+
 ## 0.96.0 Beta
 
 Wind at the flight height, the first step towards 1.0.

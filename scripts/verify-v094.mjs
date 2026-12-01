@@ -28,7 +28,9 @@ const air = { temperature: 20, altitude: 0, pressureMode: 'auto', temperatureMod
 // 1. The propeller model against T-MOTOR MN4014 tables (15 × 5, 22.2 V): thrust and electrical power.
 {
   report.bench = {};
-  for (const set of references.benchReferences.filter(s => s.motor)) {
+  // 0.9.7: pinned to the two MN4014 tables this check was written for; the P21 × 6.3 table added in 0.9.7 is
+  // checked with its own measured coefficients in verify-v097 (the general formula is 24% off there, bug 17).
+  for (const set of references.benchReferences.filter(s => s.motor && s.id.startsWith('mn4014'))) {
     const setup = { ...air, diameter: set.diameter, pitch: set.pitch, voltage: set.voltage, propEfficiency: 86, escEfficiency: 97, motorModel: 'datasheet', ...set.motor };
     const datasheet = validation.compareBench(base, set.rows, setup);
     const rated = validation.compareBench(base, set.rows, { ...setup, motorModel: 'rated', motorEfficiency: 85 });

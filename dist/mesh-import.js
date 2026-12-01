@@ -17,7 +17,12 @@ export function parseMesh(buffer, name) {
   if (/\.stl$/i.test(name)) {
     const view = new DataView(buffer);
     const count = buffer.byteLength >= 84 ? view.getUint32(80, true) : 0;
-    if (count > 0 && 84 + count * 50 === buffer.byteLength) {
+    // 0.97: some exporters add bytes after the last triangle. A file is binary when its triangles fit and it
+    // does not read as an ASCII STL ("solid" followed by "facet").
+    const head = new TextDecoder().decode(new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 1024)));
+    const looksAscii = /^\s*solid\b/i.test(head) && /\bfacet\b/i.test(head);
+    const exact = 84 + count * 50 === buffer.byteLength;
+    if (count > 0 && (exact || (!looksAscii && 84 + count * 50 <= buffer.byteLength))) {
       if (count > MAX_SOURCE_TRIANGLES) throw new Error("Больше 2 миллионов треугольников. Уменьши детализацию экспорта.");
       for (let i = 0; i < count; i++) {
         const values = [];
@@ -71,13 +76,17 @@ function finishMesh(input, name) {
   let normalized = Float32Array.from(triangles, (v, i) => (v - center[i % 3]) / span);
   if (sourceCount > MAX_TRIANGLES) normalized = simplifyMesh(normalized, MAX_TRIANGLES);
   const edges = new Map();
-  let degenerate = 0;
+  // 0.97: a face with two equal corners breaks the surface; a zero-area sliver between three points on a line
+  // (left by clustering) does not, so it no longer marks the mesh as open.
+  let degenerate = 0,
+    collapsed = 0;
   const key = offset => [0, 1, 2].map(a => Math.round(normalized[offset + a] * 1e6)).join(",");
   for (let i = 0; i < normalized.length; i += 9) {
     const keys = [key(i), key(i + 3), key(i + 6)];
     const ab = [0,1,2].map(a => normalized[i+3+a]-normalized[i+a]), ac = [0,1,2].map(a => normalized[i+6+a]-normalized[i+a]);
     const area2 = Math.hypot(ab[1]*ac[2]-ab[2]*ac[1],ab[2]*ac[0]-ab[0]*ac[2],ab[0]*ac[1]-ab[1]*ac[0]);
-    if (new Set(keys).size < 3 || area2 < 1e-12) degenerate++;
+    if (new Set(keys).size < 3) collapsed++;
+    else if (area2 < 1e-12) degenerate++;
     for (let j = 0; j < 3; j++) {
       const a = keys[j], b = keys[(j + 1) % 3], edge = a < b ? `${a}|${b}` : `${b}|${a}`;
       edges.set(edge, (edges.get(edge) || 0) + 1);
@@ -86,10 +95,10 @@ function finishMesh(input, name) {
   const badEdges = [...edges.values()].filter(n => n !== 2).length;
   const sourceDimensions = max.map((v, i) => v - min[i]);
   const measures = meshMeasures(normalized);
-  return { name, sourceBounds: { min, max }, sourceDimensions, sourceSpan: span, triangles: normalized, preview: makePreview(normalized), triangleCount: normalized.length / 9, sourceTriangleCount: sourceCount, simplified: sourceCount > MAX_TRIANGLES, closed: badEdges === 0 && degenerate === 0, badEdges, degenerate,
+  return { name, sourceBounds: { min, max }, sourceDimensions, sourceSpan: span, triangles: normalized, preview: makePreview(normalized), triangleCount: normalized.length / 9, sourceTriangleCount: sourceCount, simplified: sourceCount > MAX_TRIANGLES, closed: badEdges === 0 && collapsed === 0, badEdges, degenerate,
     // Volume and area in source units (the mesh is stored divided by its span).
     sourceVolume: measures.volume * span ** 3, sourceArea: measures.area * span ** 2,
-    unitGuess: guessUnits(span), upGuess: guessUp(sourceDimensions) };
+    unitGuess: guessUnits(span), unitAlternatives: unitCandidates(span).slice(1), upGuess: guessUp(sourceDimensions) };
 }
 
 // Vertex clustering: snap vertices to a grid and drop collapsed or repeated faces, coarsening until the
@@ -97,26 +106,91 @@ function finishMesh(input, name) {
 export function simplifyMesh(triangles, limit) {
   let fallback = null, tries = 0;
   for (let resolution = 512; resolution >= 8; resolution = Math.floor(resolution * 0.85)) {
-    const out = [], seen = new Set();
+    // 0.97: two faces that collapse onto each other with opposite turning (the top and bottom of a thin rim) cancel
+    // out instead of one of them being kept. Keeping one left a torn edge and an open surface.
+    const faces = new Map();
+    let tooMany = false;
     for (let i = 0; i < triangles.length; i += 9) {
       const points = [0, 3, 6].map(o => [0, 1, 2].map(a => Math.round(triangles[i + o + a] * resolution)));
       const keys = points.map(p => p.join(","));
       if (keys[0] === keys[1] || keys[1] === keys[2] || keys[0] === keys[2]) continue;
-      const sorted = [...keys].sort().join("|");
-      if (seen.has(sorted)) continue;
-      seen.add(sorted);
-      for (const p of points) out.push(p[0] / resolution, p[1] / resolution, p[2] / resolution);
-      if (out.length / 9 > limit) break;
+      const first = keys.indexOf([...keys].sort()[0]);
+      const k = [0, 1, 2].map(j => keys[(first + j) % 3]), p = [0, 1, 2].map(j => points[(first + j) % 3]);
+      const sign = k[1] < k[2] ? 1 : -1, id = sign > 0 ? k.join("|") : [k[0], k[2], k[1]].join("|");
+      const face = faces.get(id);
+      if (face) face.net += sign;
+      else faces.set(id, { net: sign, points: sign > 0 ? p : [p[0], p[2], p[1]] });
+      if (faces.size > limit * 1.6) { tooMany = true; break; }
+    }
+    if (tooMany) continue;
+    const out = [];
+    for (const { net, points } of faces.values()) {
+      if (net === 0) continue;
+      const q = net > 0 ? points : [points[0], points[2], points[1]];
+      for (const v of q) out.push(v[0] / resolution, v[1] / resolution, v[2] / resolution);
     }
     if (!(out.length / 9 <= limit && out.length)) continue;
-    const result = Float32Array.from(out);
+    let result = Float32Array.from(out);
     // Clustering can pinch thin parts; a slightly coarser grid often closes the surface again.
     if (openEdges(result) === 0) return result;
+    // 0.97: small holes left by clustering are closed with a fan of triangles turned against the hole's edges.
+    const filled = fillHoles(result);
+    if (filled && openEdges(filled) === 0 && filled.length / 9 <= limit * 1.05) return filled;
     fallback ??= result;
     if (++tries >= 6) break;
   }
   if (fallback) return fallback;
   throw new Error("Не удалось упростить сетку. Уменьши детализацию экспорта.");
+}
+
+// Boundary loops (edges used once, with no reverse edge) are filled with a fan from their first vertex. Loops of
+// more than 200 vertices are left alone: those are real openings, not clustering defects. Returns null if nothing
+// could be filled.
+export function fillHoles(t) {
+  const key = o => `${t[o]},${t[o + 1]},${t[o + 2]}`, point = new Map(), directed = new Map(), undirected = new Map();
+  for (let i = 0; i < t.length; i += 9) {
+    const k = [key(i), key(i + 3), key(i + 6)];
+    k.forEach((v, j) => point.set(v, [t[i + 3 * j], t[i + 3 * j + 1], t[i + 3 * j + 2]]));
+    for (let j = 0; j < 3; j++) {
+      const a = k[j], b = k[(j + 1) % 3];
+      directed.set(`${a}>${b}`, (directed.get(`${a}>${b}`) || 0) + 1);
+      const e = a < b ? `${a}|${b}` : `${b}|${a}`;
+      undirected.set(e, (undirected.get(e) || 0) + 1);
+    }
+  }
+  const next = new Map();
+  for (const e of directed.keys()) {
+    const [a, b] = e.split(">");
+    if (directed.has(`${b}>${a}`) || undirected.get(a < b ? `${a}|${b}` : `${b}|${a}`) !== 1) continue;
+    if (!next.has(a)) next.set(a, []);
+    next.get(a).push(b);
+  }
+  if (!next.size) return null;
+  const added = [];
+  const used = new Set();
+  for (const start of next.keys()) {
+    for (const first of next.get(start)) {
+      if (used.has(`${start}>${first}`)) continue;
+      const loop = [start];
+      let a = start, b = first, ok = false;
+      used.add(`${a}>${b}`);
+      for (let guard = 0; guard < 201; guard++) {
+        if (b === start) { ok = true; break; }
+        loop.push(b);
+        const options = (next.get(b) || []).filter(c => !used.has(`${b}>${c}`));
+        if (!options.length) break;
+        a = b; b = options[0];
+        used.add(`${a}>${b}`);
+      }
+      if (!ok || loop.length < 3 || loop.length > 200) continue;
+      for (let i = 1; i < loop.length - 1; i++) added.push(...point.get(loop[0]), ...point.get(loop[i + 1]), ...point.get(loop[i]));
+    }
+  }
+  if (!added.length) return null;
+  const out = new Float32Array(t.length + added.length);
+  out.set(t);
+  out.set(added, t.length);
+  return out;
 }
 
 function openEdges(t) {
@@ -146,11 +220,13 @@ export function meshMeasures(t) {
 }
 
 // A drone body is usually 6 cm to 1.5 m across. The unit that puts the largest size in that range is the guess.
+export function unitCandidates(span) {
+  return [["mm", 1], ["cm", 10], ["m", 1000], ["in", 25.4]].filter(([, f]) => span * f >= 60 && span * f <= 1500).map(u => u[0]);
+}
 export function guessUnits(span) {
-  const fits = [["mm", 1], ["cm", 10], ["m", 1000], ["in", 25.4]].filter(([, f]) => span * f >= 60 && span * f <= 1500);
-  if (fits.length === 0) return null;
-  // Millimetres first: STL from CAD is millimetres in almost all cases.
-  return fits[0][0];
+  // Millimetres first: STL from CAD is millimetres in almost all cases. 0.97: the other fitting units are
+  // returned by unitCandidates and shown in the status, so a wrong guess is easy to spot.
+  return unitCandidates(span)[0] ?? null;
 }
 
 // The thinnest axis of a flat frame is usually the vertical one.
@@ -161,44 +237,131 @@ export function guessUp(dimensions) {
 }
 
 // 3MF (Fusion 360, PrusaSlicer, Bambu Studio): a ZIP with an XML mesh. Read with the browser's own inflater.
+// 3MF (Fusion 360, PrusaSlicer, Bambu Studio): a ZIP with XML model parts, read with the browser's own inflater.
+// 0.97: model units (micron to foot), build items and components with their transforms, parts in other model files
+// (Bambu Studio keeps meshes in 3D/Objects/*.model), attributes in single or double quotes. A damaged archive gives
+// a clear message, and the unpacked XML is capped at 256 MB so a small "zip bomb" cannot fill the memory.
+export const MAX_3MF_XML_BYTES = 256 * 1024 * 1024;
+const UNIT_MM = { micron: 0.001, millimeter: 1, centimeter: 10, inch: 25.4, foot: 304.8, meter: 1000 };
+const damaged = () => new Error("Повреждённый 3MF: архив не читается.");
+
+async function inflate(data, budget) {
+  const reader = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+  const parts = [];
+  let size = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > budget.left) {
+      await reader.cancel().catch(() => {});
+      throw new Error("3MF после распаковки больше 256 МБ. Архив повреждён или слишком тяжёлый, экспортируй облегчённую сетку.");
+    }
+    parts.push(value);
+  }
+  budget.left -= size;
+  return new TextDecoder().decode(await new Blob(parts).arrayBuffer());
+}
+
 export async function read3mf(buffer) {
-  const bytes = new Uint8Array(buffer), view = new DataView(buffer);
+  const bytes = new Uint8Array(buffer), view = new DataView(buffer), length = bytes.length;
+  const u16 = o => { if (o < 0 || o + 2 > length) throw damaged(); return view.getUint16(o, true); };
+  const u32 = o => { if (o < 0 || o + 4 > length) throw damaged(); return view.getUint32(o, true); };
   let end = -1;
-  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) if (view.getUint32(i, true) === 0x06054b50) { end = i; break; }
+  for (let i = length - 22; i >= Math.max(0, length - 65557); i--) if (view.getUint32(i, true) === 0x06054b50) { end = i; break; }
   if (end < 0) throw new Error("Повреждённый 3MF: это не ZIP-архив.");
-  const entries = view.getUint16(end + 10, true);
-  let offset = view.getUint32(end + 16, true);
-  const triangles = [];
+  const entries = u16(end + 10);
+  let offset = u32(end + 16);
+  const files = new Map(), budget = { left: MAX_3MF_XML_BYTES };
   for (let n = 0; n < entries; n++) {
-    if (view.getUint32(offset, true) !== 0x02014b50) throw new Error("Повреждённый 3MF.");
-    const method = view.getUint16(offset + 10, true), compressed = view.getUint32(offset + 20, true);
-    const nameLength = view.getUint16(offset + 28, true), extraLength = view.getUint16(offset + 30, true), commentLength = view.getUint16(offset + 32, true);
-    const local = view.getUint32(offset + 42, true);
+    if (u32(offset) !== 0x02014b50) throw damaged();
+    const method = u16(offset + 10), compressed = u32(offset + 20);
+    const nameLength = u16(offset + 28), extraLength = u16(offset + 30), commentLength = u16(offset + 32);
+    const local = u32(offset + 42);
+    if (offset + 46 + nameLength > length) throw damaged();
     const entryName = new TextDecoder().decode(bytes.subarray(offset + 46, offset + 46 + nameLength));
     offset += 46 + nameLength + extraLength + commentLength;
     if (!/\.model$/i.test(entryName)) continue;
-    const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+    if (u32(local) !== 0x04034b50) throw damaged();
+    const start = local + 30 + u16(local + 26) + u16(local + 28);
+    if (start + compressed > length) throw damaged();
     const data = bytes.subarray(start, start + compressed);
     let xml;
-    if (method === 0) xml = new TextDecoder().decode(data);
-    else if (method === 8) xml = await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();
+    if (method === 0) {
+      if (data.byteLength > budget.left) throw new Error("3MF после распаковки больше 256 МБ. Экспортируй облегчённую сетку.");
+      budget.left -= data.byteLength;
+      xml = new TextDecoder().decode(data);
+    } else if (method === 8) xml = await inflate(data, budget);
     else throw new Error("Этот способ сжатия 3MF не поддерживается.");
-    parse3mfModel(xml, triangles);
+    files.set("/" + entryName.replace(/^\/+/, ""), xml);
   }
+  if (!files.size) throw new Error("В 3MF нет сетки.");
+  const triangles = assemble3mf(files);
   if (!triangles.length) throw new Error("В 3MF нет сетки.");
   return triangles;
 }
 
-function parse3mfModel(xml, out) {
-  // Objects with their own vertices and triangles; build items and components are placed as exported.
-  for (const mesh of xml.matchAll(/<(?:\w+:)?mesh\b[\s\S]*?<\/(?:\w+:)?mesh>/g)) {
-    const vertices = [...mesh[0].matchAll(/<(?:\w+:)?vertex\b([^>]*)\/?>/g)].map(m => ["x", "y", "z"].map(a => Number((m[1].match(new RegExp(`\\b${a}="([^"]+)"`)) || [])[1])));
-    for (const m of mesh[0].matchAll(/<(?:\w+:)?triangle\b([^>]*)\/?>/g)) {
-      const idx = ["v1", "v2", "v3"].map(a => Number((m[1].match(new RegExp(`\\b${a}="(\\d+)"`)) || [])[1]));
-      if (idx.some(i => !vertices[i] || vertices[i].some(v => !Number.isFinite(v)))) throw new Error("Некорректные индексы 3MF.");
-      out.push(idx.flatMap(i => vertices[i]));
+const attribute = (text, name) => {
+  const m = text.match(new RegExp(`(?:^|\\s)(?:[\\w-]+:)?${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`));
+  return m ? (m[1] ?? m[2]) : undefined;
+};
+const IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+function matrix(text) {
+  if (text === undefined) return IDENTITY;
+  const m = text.trim().split(/\s+/).map(Number);
+  if (m.length !== 12 || m.some(v => !Number.isFinite(v))) throw new Error("Некорректная матрица transform в 3MF.");
+  return m;
+}
+// 3MF row-vector convention: [x y z 1] × M, M given as m00 m01 m02 m10 m11 m12 m20 m21 m22 m30 m31 m32.
+const combine = (a, b) => [0, 1, 2].flatMap(c => [0, 1, 2].map(r => a[c * 3] * b[r] + a[c * 3 + 1] * b[3 + r] + a[c * 3 + 2] * b[6 + r]))
+  .concat([0, 1, 2].map(r => a[9] * b[r] + a[10] * b[3 + r] + a[11] * b[6 + r] + b[9 + r]));
+const apply = (m, x, y, z) => [x * m[0] + y * m[3] + z * m[6] + m[9], x * m[1] + y * m[4] + z * m[7] + m[10], x * m[2] + y * m[5] + z * m[8] + m[11]];
+
+function parseModel(xml) {
+  const unit = UNIT_MM[attribute((xml.match(/<(?:\w+:)?model\b([^>]*)>/) || [])[1] || "", "unit") || "millimeter"];
+  if (!unit) throw new Error("Неизвестные единицы в 3MF.");
+  const objects = new Map();
+  for (const o of xml.matchAll(/<(?:\w+:)?object\b([^>]*)>([\s\S]*?)<\/(?:\w+:)?object>/g)) {
+    const id = attribute(o[1], "id");
+    const mesh = o[2].match(/<(?:\w+:)?mesh\b[\s\S]*?<\/(?:\w+:)?mesh>/);
+    if (mesh) {
+      const vertices = [...mesh[0].matchAll(/<(?:\w+:)?vertex\b([^>]*)\/?>/g)].map(m => ["x", "y", "z"].map(a => Number(attribute(m[1], a))));
+      const triangles = [...mesh[0].matchAll(/<(?:\w+:)?triangle\b([^>]*)\/?>/g)].map(m => ["v1", "v2", "v3"].map(a => Number(attribute(m[1], a))));
+      for (const t of triangles) if (t.some(i => !Number.isInteger(i) || !vertices[i] || vertices[i].some(v => !Number.isFinite(v)))) throw new Error("Некорректные индексы 3MF.");
+      objects.set(id, { vertices, triangles });
+    } else {
+      const components = [...o[2].matchAll(/<(?:\w+:)?component\b([^>]*)\/?>/g)].map(m => ({ objectid: attribute(m[1], "objectid"), path: attribute(m[1], "path"), transform: matrix(attribute(m[1], "transform")) }));
+      objects.set(id, { components });
     }
   }
+  const build = xml.match(/<(?:\w+:)?build\b[^>]*>([\s\S]*?)<\/(?:\w+:)?build>/);
+  const items = build ? [...build[1].matchAll(/<(?:\w+:)?item\b([^>]*)\/?>/g)].map(m => ({ objectid: attribute(m[1], "objectid"), path: attribute(m[1], "path"), transform: matrix(attribute(m[1], "transform")) })) : null;
+  return { unit, objects, items };
+}
+
+export function assemble3mf(files) {
+  const models = new Map([...files].map(([path, xml]) => [path.toLowerCase(), parseModel(xml)]));
+  const rootPath = models.has("/3d/3dmodel.model") ? "/3d/3dmodel.model" : [...models.keys()].find(k => models.get(k).items) ?? [...models.keys()][0];
+  const root = models.get(rootPath);
+  const out = [];
+  const emit = (path, id, transform, depth) => {
+    const model = models.get((path || rootPath).toLowerCase());
+    const object = model?.objects.get(id);
+    if (!object) throw new Error("В 3MF ссылка на несуществующий объект.");
+    if (depth > 16) throw new Error("В 3MF слишком глубокая вложенность компонентов.");
+    if (object.components) {
+      for (const c of object.components) emit(c.path || path, c.objectid, combine(c.transform, transform), depth + 1);
+      return;
+    }
+    const s = model.unit;
+    for (const t of object.triangles) {
+      if (out.length >= MAX_SOURCE_TRIANGLES) throw new Error("Больше 2 миллионов треугольников. Уменьши детализацию экспорта.");
+      out.push(t.flatMap(i => apply(transform, ...object.vertices[i]).map(v => v * s)));
+    }
+  };
+  if (root.items?.length) for (const item of root.items) emit(item.path || rootPath, item.objectid, item.transform, 0);
+  else for (const [path, model] of models) for (const [id, object] of model.objects) if (object.triangles) emit(path, id, IDENTITY, 0);
+  return out;
 }
 
 export async function parseMeshAsync(buffer, name) {

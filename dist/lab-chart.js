@@ -34,7 +34,42 @@ export function niceTicks(min, max, count = 5) {
   return ticks;
 }
 
+// 0.9.7: a fixed number of decimals can print the same label twice on a short range ("0, 1, 1, 2" for a 6 s log, or
+// "23,4" twice for a battery that hardly sags). Then the labels take as many decimals as the tick step needs. Labels
+// that are not plain numbers, such as clock times, are left as they are.
+function axisLabels(ticks, format) {
+  const labels = ticks.map(v => format(v));
+  if (!labels.some((label, i) => i && label === labels[i - 1])) return labels;
+  if (!labels.every(label => /^[-−+]?[\d\s.,\u00a0\u202f]+$/.test(label))) return labels;
+  const step = ticks.length > 1 ? ticks[1] - ticks[0] : 1;
+  const language = globalThis.document?.documentElement?.lang;
+  const locale = language === 'ru' ? 'ru-RU' : language === 'es' ? 'es-ES' : 'en-US';
+  return ticks.map(v => Number(v).toLocaleString(locale, {
+    maximumFractionDigits: stepDigits(step)
+  }));
+}
+
 export function drawLineChart(canvas, options) {
+  // 0.9.7: charts without their own pointer handling get a readout. The pointer position is kept on the canvas, so
+  // a chart that the app redraws every moment keeps showing it.
+  const auto = options.hover === undefined;
+  if (auto && Number.isFinite(canvas._hoverX)) {
+    const first = (options.series || []).find(s => s.points?.length);
+    if (first) {
+      const point = first.points.reduce((a, b) => Math.abs(b.x - canvas._hoverX) < Math.abs(a.x - canvas._hoverX) ? b :
+        a);
+      const fx = options.xFormat || (v => String(v)),
+        fy = options.yFormat || (v => String(v));
+      options = {
+        ...options,
+        hover: {
+          x: point.x,
+          y: point.y,
+          label: `${fx(point.x)} · ${fy(point.y, 0)}`
+        }
+      };
+    }
+  }
   const rect = canvas.getBoundingClientRect(),
     dpr = Math.min(2, window.devicePixelRatio || 1),
     width = Math.max(240, rect.width || canvas.width),
@@ -98,25 +133,27 @@ export function drawLineChart(canvas, options) {
   ctx.fillStyle = c.muted;
   ctx.textAlign = 'right';
   ctx.textBaseline = 'middle';
-  for (const v of yTicks) {
-    if (v < yMin - 1e-9 || v > yMax + 1e-9) continue;
+  const yShown = yTicks.filter(v => v >= yMin - 1e-9 && v <= yMax + 1e-9),
+    yLabels = axisLabels(yShown, v => fy(v, yStep));
+  yShown.forEach((v, i) => {
     ctx.beginPath();
     ctx.moveTo(plot.x, Y(v));
     ctx.lineTo(plot.x + plot.w, Y(v));
     ctx.stroke();
-    ctx.fillText(fy(v, yStep), plot.x - 8, Y(v));
-  }
+    ctx.fillText(yLabels[i], plot.x - 8, Y(v));
+  });
   const xTicks = options.xTicks || niceTicks(xMin, xMax, Math.max(2, Math.floor(plot.w / 90)));
   ctx.textBaseline = 'top';
   ctx.textAlign = 'center';
-  for (const v of xTicks) {
-    if (v < xMin - 1e-9 || v > xMax + 1e-9) continue;
+  const xShown = xTicks.filter(v => v >= xMin - 1e-9 && v <= xMax + 1e-9),
+    xLabels = axisLabels(xShown, v => fx(v));
+  xShown.forEach((v, i) => {
     ctx.beginPath();
     ctx.moveTo(X(v), plot.y + plot.h);
     ctx.lineTo(X(v), plot.y + plot.h + 4);
     ctx.stroke();
-    ctx.fillText(fx(v), X(v), plot.y + plot.h + 8);
-  }
+    ctx.fillText(xLabels[i], X(v), plot.y + plot.h + 8);
+  });
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
   if (options.yLabel) ctx.fillText(options.yLabel, plot.x, 13);
@@ -197,6 +234,43 @@ export function drawLineChart(canvas, options) {
       ctx.beginPath();
       ctx.arc(hx, Y(options.hover.y), 4, 0, Math.PI * 2);
       ctx.fill();
+    }
+    // 0.9.7: the values under the pointer.
+    if (options.hover.label) {
+      const text = options.hover.label,
+        boxW = ctx.measureText(text).width + 12;
+      const bx = Math.min(plot.x + plot.w - boxW, Math.max(plot.x, hx + 8)),
+        by = plot.y + 4;
+      ctx.fillStyle = c.bg;
+      ctx.globalAlpha = .9;
+      ctx.fillRect(bx, by, boxW, 18);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = c.text;
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, bx + 6, by + 9);
+      ctx.textBaseline = 'alphabetic';
+    }
+  }
+  if (auto && typeof canvas.addEventListener === 'function') {
+    canvas._chart = {
+      options: {
+        ...options,
+        hover: undefined
+      },
+      layout
+    };
+    if (!canvas._hoverReady) {
+      canvas._hoverReady = true;
+      canvas.addEventListener('pointermove', event => {
+        const chart = canvas._chart;
+        if (!chart) return;
+        canvas._hoverX = chart.layout.toX(event.offsetX);
+        drawLineChart(canvas, chart.options);
+      });
+      canvas.addEventListener('pointerleave', () => {
+        canvas._hoverX = undefined;
+        if (canvas._chart) drawLineChart(canvas, canvas._chart.options);
+      });
     }
   }
   return layout;
