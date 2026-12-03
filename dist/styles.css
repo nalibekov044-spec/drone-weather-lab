@@ -3600,3 +3600,44 @@ select {
 .temp-track i { display: block; height: 100%; width: 0; background: var(--accent, #6fd3b0); transition: width .3s; }
 .temp-track i[data-tone="warm"] { background: var(--warning, #ffcf5a); }
 .temp-track i[data-tone="critical"] { background: var(--danger, #ff6b6b); }
+
+/* 0.9.7.5: route on the map, best speed, gust */
+.v975-map-wrap { display: grid; grid-template-columns: minmax(0, 640px) minmax(180px, 1fr); gap: 12px; align-items: start; }
+#v975Map { width: 100%; height: auto; aspect-ratio: 640 / 480; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-2); touch-action: none; cursor: crosshair; }
+.v975-map-tools { display: grid; gap: 8px; align-content: start; }
+.v975-map-tools label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.v975-map-tools .button { width: 100%; }
+.v975-file { display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.v975-points .v975-point, .v975-points .v975-point-head { display: grid; grid-template-columns: minmax(90px, 1.3fr) repeat(4, minmax(60px, 1fr)) 42px; gap: 8px; margin: 6px 0; align-items: center; }
+.v975-points .v975-point-head { color: var(--muted); font-size: 10px; }
+.v975-points input { width: 100%; font-size: 12px; padding: 8px; }
+.v975-point-name { font: 12px/1.3 ui-monospace, monospace; color: var(--text); }
+#v975Profile, #v975Charge, #v975SpeedCanvas, #v975GustCanvas { margin-top: 10px; }
+@media (max-width: 900px) {
+  .v975-map-wrap { grid-template-columns: 1fr; }
+  .v975-map-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .v975-points .v975-point, .v975-points .v975-point-head { grid-template-columns: 64px repeat(4, minmax(44px, 1fr)) 36px; gap: 4px; }
+  .v975-points input { padding: 6px 4px; }
+}
+.chart-tools { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 4px 0 8px; font-size: 11px; color: var(--muted); }
+.chart-tools[hidden] { display: none; }
+.chart-tools .chart-png { padding: 4px 10px; font-size: 11px; min-height: 0; }
+.chart-source { min-width: 0; overflow-wrap: anywhere; }
+@media print { .chart-tools .chart-png { display: none; } }
+canvas[hidden] + .chart-tools { display: none; }
+.model-thumb { width: 100%; max-width: 320px; height: auto; aspect-ratio: 320 / 120; border-radius: 8px; border: 1px solid var(--line); }
+.model-turns { display: flex; flex-wrap: wrap; gap: 6px; }
+.model-turns .button { flex: 1 1 140px; font-size: 12px; }
+#modelStatus[data-tone="ok"] { color: var(--accent); }
+#modelStatus[data-tone="warning"] { color: var(--warning); }
+#modelStatus[data-tone="danger"] { color: var(--danger); }
+
+/* 0.9.7.5: between 901 and 1120 px the settings stay beside the scene in a 310 px column (the 0.92 layout above),
+   but the 1120 px rule gave them three columns of about 80 px: the drone type list showed only "Камер". Two columns
+   and full-width wide controls, as on wider screens. */
+@media (min-width: 901px) and (max-width: 1120px) {
+  .control-body { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .control.wide, .check-control.wide, .motor-grid.wide, .button.wide { grid-column: 1 / -1; }
+}

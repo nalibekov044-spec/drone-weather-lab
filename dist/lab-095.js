@@ -72,26 +72,41 @@ export function weatherFromOpenMeteo(data, hourIndex) {
   const h = data?.hourly;
   if (!h?.time?.length) throw Error('weather-format');
   const i = Math.max(0, Math.min(h.time.length - 1, hourIndex));
-  const wind = Number(h.wind_speed_10m[i]),
-    gust = Number(h.wind_gusts_10m[i]);
+  // 0.9.7.5: an empty value (null) is "no data", not zero. Before, a missing wind became calm and a missing
+  // temperature 0 °C; now the hour is refused.
+  const at = key => {
+    const v = Array.isArray(h[key]) ? h[key][i] : undefined;
+    return v === null || v === undefined || v === '' ? NaN : Number(v);
+  };
+  const wind = at('wind_speed_10m'),
+    gust = at('wind_gusts_10m');
   const values = {
     temperatureMode: 'manual',
-    temperature: Number(h.temperature_2m[i]),
-    humidity: Number(h.relative_humidity_2m[i]),
+    temperature: at('temperature_2m'),
+    humidity: at('relative_humidity_2m'),
     pressureMode: 'manual',
-    pressureHpa: Number(h.surface_pressure[i]),
+    pressureHpa: at('surface_pressure'),
     altitude: Math.max(0, Number(data.elevation) || 0),
     windSpeed: wind,
-    windDirection: (Number(h.wind_direction_10m[i]) % 360 + 360) % 360,
+    windDirection: (at('wind_direction_10m') % 360 + 360) % 360,
     gusts: wind > 0.3 ? Math.max(0, Math.min(100, (gust - wind) / wind * 100)) : 0,
-    rainRate: Math.max(0, Number(h.precipitation[i]) || 0)
+    rainRate: Math.max(0, at('precipitation') || 0)
   };
+  if (!Number.isFinite(gust)) values.gusts = NaN;
   if (Object.values(values).some(v => typeof v === 'number' && !Number.isFinite(v))) throw Error('weather-format');
   return {
     values,
     time: h.time[i],
     gust
   };
+}
+
+// 0.9.7.5: every requested hourly series is there and as long as the time axis. Checked for a fresh answer and for
+// the saved copy, so a damaged saved forecast is not used.
+export function forecastComplete(data) {
+  const hours = data?.hourly?.time;
+  const series = new URL(openMeteoUrl(0, 0)).searchParams.get('hourly').split(',');
+  return Array.isArray(hours) && hours.length > 0 && series.every(key => Array.isArray(data.hourly[key]) && data.hourly[key].length === hours.length);
 }
 
 // The hour index nearest to a moment, in the place's own time zone (Open-Meteo gives local times).
@@ -243,6 +258,9 @@ export function installLab095(api, h) {
       if (forecast?.fetchedAt && statusBase && forecastAgeMinutes(forecast.fetchedAt) !== lastAgeShown)
         $('v95WeatherStatus').textContent = statusBase + ageText();
     };
+    // An hour without data (empty values in the answer) gets its own message instead of the code word.
+    const applyFailure = (error, what) => error?.message === 'weather-format' ? L('The forecast has no data for this hour.') : describeError(error, what);
+
     function applyForecast() {
       const height = Math.min(500, Math.max(2, Number($('v96Height').value) || 30));
       const surface = weatherFromOpenMeteo(forecast.data, forecast.index);
@@ -317,7 +335,7 @@ export function installLab095(api, h) {
         try {
           cached = JSON.parse(localStorage.getItem(FORECAST_CACHE));
         } catch {}
-        const same = cached?.data && Math.abs(cached.lat - lat) < 0.01 && Math.abs(cached.lon - lon) < 0.01;
+        const same = forecastComplete(cached?.data) && Math.abs(cached.lat - lat) < 0.01 && Math.abs(cached.lon - lon) < 0.01;
         if (!same || !hourCovered(cached.data, Number($('v95When').value))) {
           forecast = null;
           status.textContent = reason ? `${reason} ${L('Try again later.')}` :
@@ -330,7 +348,7 @@ export function installLab095(api, h) {
           document.dispatchEvent(new CustomEvent('dwl-forecast'));
         } catch (applyError) {
           forecast = null;
-          status.textContent = describeError(applyError, L('The saved forecast could not be applied'));
+          status.textContent = applyFailure(applyError, L('The saved forecast could not be applied'));
         }
       };
       try {
@@ -338,11 +356,7 @@ export function installLab095(api, h) {
         try {
           data = await fetchJson(openMeteoUrl(lat, lon));
           // Every requested hourly series must be there, as long as the time axis; otherwise the service changed.
-          const series = new URL(openMeteoUrl(lat, lon)).searchParams.get('hourly').split(',');
-          const hours = data?.hourly?.time;
-          if (!Array.isArray(hours) || !hours.length || series.some(key => !Array.isArray(data.hourly[key]) || data
-              .hourly[key].length !== hours.length))
-            throw Object.assign(new Error('missing hourly series'), { kind: 'format' });
+          if (!forecastComplete(data)) throw Object.assign(new Error('missing hourly series'), { kind: 'format' });
         } catch (error) {
           useSaved(error);
           return;
@@ -357,12 +371,18 @@ export function installLab095(api, h) {
         };
         try {
           applyForecast();
+          document.dispatchEvent(new CustomEvent('dwl-forecast'));
         } catch (error) {
-          forecast = null;
-          status.textContent = describeError(error, L('The forecast could not be applied'));
-          return;
+          status.textContent = applyFailure(error, L('The forecast could not be applied'));
+          if (error?.message !== 'weather-format') {
+            forecast = null;
+            return;
+          }
+          // 0.9.7.5: only the chosen hour is empty. The forecast stays loaded, so another time can be picked
+          // without loading it again; the settings keep their weather until then.
+          forecast.unapplied = true;
+          status.textContent += ' ' + L('Pick another time: the forecast stays loaded.');
         }
-        document.dispatchEvent(new CustomEvent('dwl-forecast'));
         try {
           localStorage.setItem(FORECAST_CACHE, JSON.stringify({ data, placeName: forecast.placeName, lat, lon, fetchedAt: forecast.fetchedAt }));
         } catch {}
@@ -377,15 +397,22 @@ export function installLab095(api, h) {
         $('v95WeatherStatus').textContent = L('The loaded forecast does not reach this time. Get the forecast again.');
         return;
       }
+      const before = forecast.index;
       forecast.index = hourIndexFor(forecast.data, Number($('v95When').value));
       try {
         applyForecast();
+        if (forecast.unapplied) {
+          forecast.unapplied = false;
+          document.dispatchEvent(new CustomEvent('dwl-forecast'));
+        }
       } catch (error) {
-        $('v95WeatherStatus').textContent = describeError(error, L('The forecast could not be applied'));
+        // The weather of the previous hour stays, so the forecast points to it again.
+        if (!forecast.unapplied) forecast.index = before;
+        $('v95WeatherStatus').textContent = applyFailure(error, L('The forecast could not be applied'));
       }
     });
     forecastHooks.reapply = () => {
-      if (!forecast) return false;
+      if (!forecast || forecast.unapplied) return false;
       applyForecast();
       return true;
     };
@@ -393,10 +420,16 @@ export function installLab095(api, h) {
       lat: forecast.lat,
       lon: forecast.lon,
       height: Math.min(500, Math.max(2, Number($('v96Height').value) || 30)),
-      direction: getParameters().windDirection
+      direction: getParameters().windDirection,
+      // 0.9.7.5: the whole forecast, for the flight window and the chance to arrive.
+      data: forecast.data,
+      index: forecast.index,
+      terrain: $('v96Terrain').value,
+      placeName: forecast.placeName,
+      offline: Boolean(forecast.offline)
     };
     for (const id of ['v96Height', 'v96Terrain']) $(id).addEventListener('change', () => {
-      if (!forecast) return;
+      if (!forecast || forecast.unapplied) return;
       const height = Number($('v96Height').value);
       if (!(height >= 2 && height <= 500)) {
         $('v95WeatherStatus').textContent = L('Check the flight height: from 2 to 500 m.');

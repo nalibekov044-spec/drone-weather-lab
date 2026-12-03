@@ -330,6 +330,12 @@ function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
+// 0.9.7.5: density altitude (m): where the standard atmosphere has this density. 44 330.8 m and 0.234969 follow
+// from the ISA troposphere (lapse rate 6.5 K/km): ρ/ρ0 = (1 − h/44 330.8)^4.2559.
+export function densityAltitude(rho) {
+  return 44330.8 * (1 - Math.pow(Math.max(1e-6, rho) / 1.225, 0.234969));
+}
+
 export function pressureFromAltitude(altitude) {
   return 101325 * Math.pow(Math.max(0.12, 1 - 2.25577e-5 * altitude), 5.25588);
 }
@@ -379,7 +385,55 @@ export function rotorPlanPositions(p, design = p.dronePreset === "custom" ? geom
   })) : rotorPositions(p.rotors, p.frameSize / 2000);
 }
 
+// 0.9.7.5 (plan 0.98.4): a drag table from the CFD (cdA in m² for wind directions 0…90° and drone tilts). Directions
+// are folded into 0…90° (the frame is taken as symmetric), values are interpolated linearly and the tilt is held
+// within the table. The flight model works with Cd × area, so the table enters as cdA / Cd.
+export function cfdDragArea(table, windDirection, tiltRadians) {
+  const fold = ((windDirection % 180) + 180) % 180,
+    d = fold > 90 ? 180 - fold : fold;
+  const {
+    directions,
+    tilts,
+    cdA
+  } = table;
+  const at = (list, value) => {
+    if (value <= list[0]) return [0, 0];
+    for (let i = 1; i < list.length; i++)
+      if (value <= list[i]) return [i - 1, (value - list[i - 1]) / (list[i] - list[i - 1])];
+    return [list.length - 1, 0];
+  };
+  const tilt = Math.abs(tiltRadians) * 180 / Math.PI;
+  const [i, fi] = at(directions, d),
+    [j, fj] = at(tilts, tilt);
+  const value = (a, b) => cdA[Math.min(directions.length - 1, a)][Math.min(tilts.length - 1, b)];
+  const lo = value(i, j) * (1 - fj) + value(i, j + 1) * fj,
+    hi = value(i + 1, j) * (1 - fj) + value(i + 1, j + 1) * fj;
+  return Math.max(1e-5, lo * (1 - fi) + hi * fi);
+}
+const validCfd = t => t && Array.isArray(t.directions) && Array.isArray(t.tilts) && Array.isArray(t.cdA) && t.cdA
+  .length === t.directions.length && t.cdA.every(row => row.length === t.tilts.length && row.every(v => v > 0));
+
+// Projected area against the tilt of the drone, for the drag in calculate() and rotorInflow().
+function areaAtTiltFor(p, areas, windDirection) {
+  if (validCfd(p.cfdDrag)) return radians => cfdDragArea(p.cfdDrag, windDirection, radians) / Math.max(0.05, p
+    .dragCoefficient);
+  return radians => areas.imported ? areas.frontal * Math.abs(Math.cos(radians)) + areas.top * Math.abs(Math.sin(
+    radians)) : p.dragArea * (1 + 0.55 * Math.sin(radians));
+}
+
 export function dragAreas(p, windDirection = p.windDirection || 0) {
+  if (validCfd(p.cfdDrag)) {
+    const base = dragAreas({
+      ...p,
+      cfdDrag: null
+    }, windDirection);
+    return {
+      frontal: cfdDragArea(p.cfdDrag, windDirection, 0) / Math.max(0.05, p.dragCoefficient),
+      top: base.top,
+      imported: base.imported,
+      cfd: true
+    };
+  }
   const cad = p.cadAerodynamics;
   if (!cad?.horizontal?.length) return {
     frontal: p.dragArea,
@@ -442,8 +496,7 @@ export function rotorInflow(p, rho, weight, diameterM, ctStatic, pitchRatio, opt
   const effectiveCd = p.dragCoefficient * (1 + p.rainRate * 0.003 + (p.icing === "moderate" ? 0.16 : p.icing ===
     "trace" ? 0.06 : 0));
   const areas = dragAreas(p, options.windDirection ?? p.windDirection);
-  const areaAtTilt = radians => areas.imported ? areas.frontal * Math.abs(Math.cos(radians)) + areas.top *
-    Math.abs(Math.sin(radians)) : p.dragArea * (1 + 0.55 * Math.sin(radians));
+  const areaAtTilt = areaAtTiltFor(p, areas, options.windDirection ?? p.windDirection);
   const vertical = Math.max(0, weight - 0.5 * rho * effectiveCd * areas.top * verticalWind * Math.abs(
     verticalWind));
   let area = areas.frontal,
@@ -497,16 +550,20 @@ export function calculate(parameters, options = {}) {
   if (design) p.frameSize = design.frameSize;
   const atmosphereResult = atmosphere(p);
   const rho = atmosphereResult.density;
-  const mass = p.mass + p.payload;
+  // 0.9.7.5: snow stuck on the frame (kg) adds to the mass; see icing.js.
+  const mass = p.mass + p.payload + Math.max(0, Number(p.snowMass) || 0);
   const weight = mass * G;
   const diameterM = p.diameter * INCH;
   const pitchRatio = clamp(p.pitch / p.diameter, 0.18, 0.95);
   const rainEfficiency = clamp(1 - p.rainRate * 0.0015, 0.86, 1);
   const surfaceEfficiency = p.propEfficiency / 100 * icingEfficiency(p.icing) * rainEfficiency;
   const coefficients = propCoefficients(pitchRatio);
-  const staticThrustCoefficient = (p.calibratedProps ? p.ct : coefficients.ct) * surfaceEfficiency;
+  // 0.9.7.5: ice that grows on the blades over time (icing.js): the thrust coefficient falls by the loss and the
+  // power coefficient rises three times as fast, as in icing-tunnel tests of small propellers.
+  const iceLoss = clamp(Number(p.iceLoss) || 0, 0, 0.9);
+  const staticThrustCoefficient = (p.calibratedProps ? p.ct : coefficients.ct) * surfaceEfficiency * (1 - iceLoss);
   const staticPowerCoefficient = (p.calibratedProps ? p.cp : coefficients.cp) / clamp(surfaceEfficiency,
-    0.5, 1);
+    0.5, 1) * (1 + 3 * iceLoss);
   // 0.97: with the blade element model the coefficients follow the airflow at the hover point in wind.
   const rotorFlow = p.rotorModel === "bemt" ? rotorInflow(p, rho, weight, diameterM, staticThrustCoefficient,
     pitchRatio, options) : null;
@@ -617,8 +674,7 @@ export function calculate(parameters, options = {}) {
     .icing === "trace" ? 0.06 : 0));
   const areas = dragAreas(p, options.windDirection ?? p.windDirection);
   const verticalArea = areas.top;
-  const areaAtTilt = radians => areas.imported ? areas.frontal * Math.abs(Math.cos(radians)) + areas.top *
-    Math.abs(Math.sin(radians)) : p.dragArea * (1 + 0.55 * Math.sin(radians));
+  const areaAtTilt = areaAtTiltFor(p, areas, options.windDirection ?? p.windDirection);
   const verticalAirForce = 0.5 * rho * effectiveCd * verticalArea * verticalWind * Math.abs(verticalWind);
   const verticalDemand = weight - verticalAirForce;
   const requiredVertical = Math.max(0, verticalDemand);
@@ -821,7 +877,10 @@ export function calculate(parameters, options = {}) {
     voltageLimited: datasheet && commandedRpms.some((rpm, i) => rpm > voltageRpmLimits[i] + 1 &&
       voltageRpmLimits[i] < p.maxRpm - 1),
     tiltFeasible,
-    icingRisk: p.temperature <= 3 && p.temperature >= -15 && p.rainRate > 0 && p.icing === "none"
+    icingRisk: p.temperature <= 3 && p.temperature >= -15 && p.rainRate > 0 && p.icing === "none",
+    // 0.9.7.5: the altitude of the standard atmosphere with the same air density.
+    densityAltitude: densityAltitude(rho),
+    iceLoss
   };
 }
 

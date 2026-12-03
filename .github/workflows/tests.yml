@@ -21,3 +21,10 @@ jobs:
           node-version: '24'
       - name: Run all checks
         run: node scripts/verify-all.mjs
+      # 0.9.7.5 (bug 20): the interface in a real browser.
+      - name: Build the standalone page
+        run: node scripts/build-standalone.mjs
+      - name: Install Playwright
+        run: npm install --no-save playwright && npx playwright install --with-deps chromium
+      - name: Check the interface in a real browser
+        run: node scripts/verify-browser.mjs

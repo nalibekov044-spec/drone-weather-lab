@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.7.5 Beta
+
+Everything planned for 0.98 and the fixes found on the way. Details and limits: docs/CHANGES-0.9.7.5.md.
+
+- Route on a map or from GPX: height above the ground, speed, payload and hover per point, terrain along the way, energy by leg, climb and descent by momentum theory, vortex ring warning, ground effect and the point of no return.
+- Best speed for time and for distance with the wind, and the response to one sharp gust.
+- Chance to arrive: 1000 flights over the Open-Meteo ensemble members, the main cause of failures, a flight window by hour and forecast models side by side.
+- Icing and snow (rough model) with the time until the drone can no longer hover, and density altitude.
+- Supply of a camp: direct trips, a carrier octocopter with supply drones, sling load swing and two-motor failures for hexacopters and octocopters.
+- Own CAD in flight: a drag table from CFD, inertia from the mesh, a mount point, PNG export and zoom on every chart.
+- Fixed: a cold battery now gives less charge, old ArduPilot CURR logs, empty forecast values taken as zero, damaged saved data that stopped the page, the drone type list at 1024 px, an untranslated CFD hint and Russian plurals in counts. A real browser check runs in CI.
+
 ## 0.9.7 Beta
 
 Terrain, CAD and everyday comfort. Details, sources and the list of unfinished parts: docs/CHANGES-0.9.7.md.

@@ -1,6 +1,19 @@
 // 0.92: small line chart for the flight log, mission plan and altitude ceiling.
 // Colours come from the active theme, so the charts follow theme changes like the main graph.
+// 0.9.7.5 (plan small 29): light colours for printing and for the PNG export, whatever the theme of the page.
+const LIGHT = {
+  bg: '#ffffff',
+  line: '#d5dcda',
+  text: '#16201d',
+  muted: '#5b6b66',
+  accent: '#0f8a65',
+  blue: '#2f55d4',
+  warning: '#b7791f',
+  danger: '#c53030'
+};
+let printing = false;
 function palette() {
+  if (printing) return LIGHT;
   const style = getComputedStyle(document.documentElement);
   const read = (name, fallback) => style.getPropertyValue(name).trim() || fallback;
   return {
@@ -49,7 +62,123 @@ function axisLabels(ticks, format) {
   }));
 }
 
-export function drawLineChart(canvas, options) {
+// ---------- 0.9.7.5: tools of every chart (plan small 26–29) ----------
+// PNG export (light colours), zoom with the mouse wheel (double click resets), the source of the data under the
+// chart, and light charts when the page is printed.
+const charts = new Set();
+function chartLabel(key) {
+  const language = globalThis.document?.documentElement?.lang;
+  const text = {
+    png: ['PNG', 'PNG', 'PNG'],
+    tip: ['Save the chart as a PNG picture (light colours)', 'Сохранить график картинкой PNG (светлые цвета)', 'Guardar el gráfico como imagen PNG (colores claros)'],
+    zoom: ['Wheel: zoom · double click: whole chart', 'Колесо: масштаб · двойной щелчок: весь график', 'Rueda: zoom · doble clic: gráfico entero'],
+    model: ['Source: Drone Weather Lab model calculation', 'Источник: расчёт модели Drone Weather Lab', 'Fuente: cálculo del modelo de Drone Weather Lab']
+  } [key];
+  return text[language === 'ru' ? 1 : language === 'es' ? 2 : 0];
+}
+function chartTools(canvas, options) {
+  if (typeof document === 'undefined' || !canvas.parentNode || !canvas.insertAdjacentElement) return;
+  let bar = canvas._tools;
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.className = 'chart-tools';
+    const source = document.createElement('span');
+    source.className = 'chart-source';
+    const png = document.createElement('button');
+    png.type = 'button';
+    png.className = 'button chart-png';
+    png.addEventListener('click', () => exportPng(canvas));
+    bar.append(source, png);
+    canvas.insertAdjacentElement('afterend', bar);
+    canvas._tools = bar;
+    canvas.addEventListener('wheel', event => {
+      const chart = canvas._chart || canvas._last;
+      if (!chart?.layout) return;
+      event.preventDefault();
+      const {
+        xMin,
+        xMax
+      } = chart.layout;
+      const at = chart.layout.toX(event.offsetX);
+      const factor = event.deltaY > 0 ? 1.25 : 0.8;
+      const full = chart.full || [xMin, xMax];
+      let lo = at - (at - xMin) * factor,
+        hi = at + (xMax - at) * factor;
+      if (hi - lo >= full[1] - full[0]) {
+        canvas._zoom = null;
+      } else {
+        lo = Math.max(full[0], lo);
+        hi = Math.min(full[1], hi);
+        canvas._zoom = [lo, hi];
+      }
+      drawLineChart(canvas, chart.options);
+    }, {
+      passive: false
+    });
+    canvas.addEventListener('dblclick', () => {
+      if (!canvas._zoom) return;
+      canvas._zoom = null;
+      const chart = canvas._chart || canvas._last;
+      if (chart) drawLineChart(canvas, chart.options);
+    });
+  }
+  bar.hidden = canvas.hidden;
+  bar.querySelector('.chart-source').textContent = options.source || chartLabel('model');
+  const png = bar.querySelector('.chart-png');
+  png.textContent = chartLabel('png');
+  png.title = chartLabel('tip');
+  canvas.title = chartLabel('zoom');
+}
+function exportPng(canvas) {
+  const chart = canvas._chart || canvas._last;
+  if (!chart) return;
+  // Draw once more on a hidden canvas in light colours and save that.
+  const copy = document.createElement('canvas');
+  const box = canvas.getBoundingClientRect();
+  copy.width = Math.max(480, Math.round(box.width || canvas.width));
+  copy.height = Math.max(240, Math.round(box.height || canvas.height));
+  copy.getBoundingClientRect = () => ({
+    width: copy.width,
+    height: copy.height
+  });
+  printing = true;
+  try {
+    drawLineChart(copy, {
+      ...chart.options,
+      hover: null
+    }, true);
+  } finally {
+    printing = false;
+  }
+  const a = document.createElement('a');
+  a.href = copy.toDataURL('image/png');
+  a.download = `drone-weather-lab-${(canvas.id || 'chart').replace(/[^a-z0-9-]/gi, '').toLowerCase()}.png`;
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+if (typeof window !== 'undefined' && window.addEventListener) {
+  const redraw = () => {
+    for (const canvas of charts) {
+      if (!canvas.isConnected) {
+        charts.delete(canvas);
+        continue;
+      }
+      const chart = canvas._chart || canvas._last;
+      if (chart && !canvas.hidden) drawLineChart(canvas, chart.options);
+    }
+  };
+  window.addEventListener('beforeprint', () => {
+    printing = true;
+    redraw();
+  });
+  window.addEventListener('afterprint', () => {
+    printing = false;
+    redraw();
+  });
+}
+
+export function drawLineChart(canvas, options, offscreen = false) {
   // 0.9.7: charts without their own pointer handling get a readout. The pointer position is kept on the canvas, so
   // a chart that the app redraws every moment keeps showing it.
   const auto = options.hover === undefined;
@@ -85,9 +214,16 @@ export function drawLineChart(canvas, options) {
   ctx.fillStyle = c.bg;
   ctx.fillRect(0, 0, width, height);
   ctx.font = font;
-  const series = (options.series || []).filter(s => s.points?.length);
+  // 0.9.7.5: a zoomed chart shows only its window of x.
+  const zoom = !offscreen && canvas._zoom;
+  let series = (options.series || []).filter(s => s.points?.length);
+  if (zoom) series = series.map(s => ({
+    ...s,
+    points: s.points.filter(p => p.x >= zoom[0] && p.x <= zoom[1])
+  })).filter(s => s.points.length);
   const all = series.flatMap(s => s.points);
   if (!all.length) {
+    if (canvas._tools) canvas._tools.hidden = true;
     ctx.fillStyle = c.muted;
     ctx.textBaseline = 'middle';
     ctx.fillText(options.empty || '', 16, height / 2);
@@ -105,8 +241,8 @@ export function drawLineChart(canvas, options) {
     w: width - margin.left - margin.right,
     h: height - margin.top - margin.bottom
   };
-  let xMin = options.xMin ?? Math.min(...all.map(p => p.x)),
-    xMax = options.xMax ?? Math.max(...all.map(p => p.x));
+  let xMin = zoom ? zoom[0] : options.xMin ?? Math.min(...all.map(p => p.x)),
+    xMax = zoom ? zoom[1] : options.xMax ?? Math.max(...all.map(p => p.x));
   if (xMax - xMin < 1e-9) xMax = xMin + 1;
   const extraY = (options.hLines || []).map(l => l.y);
   let yMin = options.yMin ?? Math.min(...all.map(p => p.y), ...extraY),
@@ -251,8 +387,22 @@ export function drawLineChart(canvas, options) {
       ctx.textBaseline = 'alphabetic';
     }
   }
-  if (auto && typeof canvas.addEventListener === 'function') {
+  if (!offscreen && typeof canvas.addEventListener === 'function') {
+    const everything = (options.series || []).flatMap(s => s.points || []);
+    canvas._last = {
+      options: {
+        ...options,
+        hover: auto ? undefined : options.hover
+      },
+      layout,
+      full: [options.xMin ?? Math.min(...everything.map(p => p.x)), options.xMax ?? Math.max(...everything.map(p => p.x))]
+    };
+    charts.add(canvas);
+    chartTools(canvas, options);
+  }
+  if (auto && !offscreen && typeof canvas.addEventListener === 'function') {
     canvas._chart = {
+      full: canvas._last?.full,
       options: {
         ...options,
         hover: undefined

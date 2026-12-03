@@ -145,6 +145,7 @@ export function installLab094(api, h) {
     $('v94SetSummary').textContent =
       `${L('Thrust')}: ${L('mean error')} ${fmt(result.thrustMAE, 1)}% · ${L('Electrical power')}: ${L('mean error')} ${fmt(result.powerMAE, 1)}% · ${L(result.motorModel === 'datasheet' ? 'datasheet motor model' : 'simple motor model, 80% efficiency')}`;
     drawLineChart($('v94SetCanvas'), {
+      source: L('Source: manufacturer test tables against the Drone Weather Lab model'),
       series: [{
         points: curve.map(r => ({
           x: r.rpm,
@@ -165,6 +166,7 @@ export function installLab094(api, h) {
       yFormat: v => fmt(v, 0)
     });
     drawLineChart($('v94SetPowerCanvas'), {
+      source: L('Source: manufacturer test tables against the Drone Weather Lab model'),
       series: [{
         points: curve.map(r => ({
           x: r.rpm,
@@ -206,7 +208,7 @@ export function installLab094(api, h) {
     'csv-rows': 'Too few rows with numbers.',
     'log-idle': 'The log has no samples with current above 0.5 A.',
     'log-format': 'This is not an ArduPilot .bin or PX4 .ulg log.',
-    'log-battery': 'No battery voltage and current in the log (ArduPilot BAT or BATT, PX4 battery_status).',
+    'log-battery': 'No battery voltage and current in the log (ArduPilot BAT, BATT or CURR, PX4 battery_status).',
     'log-current': 'The log has the battery voltage but not the current: there is no current sensor or it is off (PX4 writes -1 A). Power and the battery check need the current.',
     'log-time': 'The time column does not grow.'
   })[e?.message] || 'Check measurements');
@@ -246,6 +248,7 @@ export function installLab094(api, h) {
         $('v94Result').textContent =
           `${L('UIUC static test')} · ${rowCount(measured.rows.length)} · CT ${fmt(Math.min(...ct), 4)} … ${fmt(Math.max(...ct), 4)} · CP ${fmt(Math.min(...cp), 4)} … ${fmt(Math.max(...cp), 4)} · ${fmt(size.diameter, 1)} × ${fmt(size.pitch, 1)}″`;
         drawLineChart($('v94Canvas'), {
+          source: L('Source: your measurements against the Drone Weather Lab model'),
           series: [{
             points: measured.rows.map(r => ({
               x: r.rpm,
@@ -283,6 +286,7 @@ export function installLab094(api, h) {
         $('v94Result').textContent =
           `${L('UIUC wind tunnel run')} · ${rowCount(measured.rows.length)} · ${L('blade element model for')} ${fmt(size.diameter, 1)} × ${fmt(size.pitch, 1)}″: CT ${L('mean error')} ${fmt(err('ct'), 1)}%, CP ${fmt(err('cp'), 1)}%`;
         drawLineChart($('v94Canvas'), {
+          source: L('Source: your measurements against the Drone Weather Lab model'),
           series: [{
             points: model.map((m, i) => ({
               x: measured.rows[i].j,
@@ -330,6 +334,7 @@ export function installLab094(api, h) {
         $('v94Result').textContent =
           `${L('Blade geometry')} · ${measured.rows.length} ${L('stations')} · ${L('blade element model at')} ${fmt(hover, 0)} RPM: CT ${fmt(perf.ct, 4)}, CP ${fmt(perf.cp, 4)}`;
         drawLineChart($('v94Canvas'), {
+          source: L('Source: your measurements against the Drone Weather Lab model'),
           series: [{
             points: measured.rows.map(r => ({
               x: r.x,
@@ -360,6 +365,7 @@ export function installLab094(api, h) {
         `${L('Bench table')} · ${rowCount(measured.rows.length)} · ${L('Thrust')}: ${L('mean error')} ${fmt(result.thrustMAE, 1)}%` +
         (result.powerMAE === null ? '' : ` · ${L('Electrical power')}: ${L('mean error')} ${fmt(result.powerMAE, 1)}%`);
       drawLineChart($('v94Canvas'), {
+          source: L('Source: your measurements against the Drone Weather Lab model'),
         series: [{
           points: result.rows.map(r => ({
             x: r.rpm,
@@ -401,6 +407,7 @@ export function installLab094(api, h) {
           return ` · ${fmt(average, 0)} ${L('rpm')} (${L('model hover')} ${fmt(hover, 0)}, ${signed((hover / average - 1) * 100)})`;
         })();
       drawLineChart($('v94Canvas'), {
+          source: L('Source: your measurements against the Drone Weather Lab model'),
         series: [{
           points: log.series.map(r => ({
             x: r.time,
@@ -434,6 +441,7 @@ export function installLab094(api, h) {
       const step = Math.max(1, Math.ceil(run.series.length / 400));
       const points = run.series.filter((_, i) => i % step === 0);
       drawLineChart($('v97LogVoltage'), {
+        source: L('Source: the flight log against the battery model'),
         series: [{
           points: points.map(r => ({
             x: r.time,

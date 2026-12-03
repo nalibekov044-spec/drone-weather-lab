@@ -1,4 +1,15 @@
 import {
+  controllerGains
+} from "./gust.js";
+import {
+  flightExtras
+} from "./flight-extras.js";
+import {
+  meshInertia,
+  droneInertia,
+  tiltTime
+} from "./inertia.js";
+import {
   createActivityLoop
 } from "./activity.js";
 import {
@@ -151,6 +162,8 @@ const visibleLoad = value => value > 500 ? ">500%" : `${format(value, 0)}%`;
 const effectiveMotorHealths = () => state.motorHealths.map(h => h);
 flightScene.quantity = airflowScene.quantity = quantity;
 
+// 0.9.7.5: declared before the output formatters, which name the CAD mass next to the drone mass.
+let modelAddedKg = 0;
 const outputConfig = {
   ...Object.fromEntries(Object.keys(builderDefaults).filter(id => typeof builderDefaults[id] === "number")
     .map(id => [id, v => id === "frameStretch" ? `${format(v, 2)}×` : `${Math.round(v)} мм`])),
@@ -425,6 +438,9 @@ function getParameters() {
   if (parameters.batteryCells > 0) parameters.voltage = parameters.batteryCells * chemistryCurve(parameters.batteryChemistry).nominal;
   if (state.cadAerodynamics && $("cadDrag").checked) parameters.cadAerodynamics = state.cadAerodynamics;
   if (customCG) parameters.customCG = [...customCG];
+  // 0.9.7.5: the CFD drag table and the attitude lag from the CAD inertia, when switched on.
+  if (flightExtras.useCfdDrag && flightExtras.cfdDrag) parameters.cfdDrag = flightExtras.cfdDrag;
+  if (flightExtras.useInertia && flightExtras.attitudeLag > 0) parameters.attitudeLag = flightExtras.attitudeLag;
   parameters.calibratedProps = $("calibratedProps").checked;
   parameterCache = parameters;
   return parameterCache;
@@ -435,6 +451,7 @@ function invalidateParameters() {
   state.graphDirty = true;
   syncOutputs(getParameters());
 }
+flightExtras.refresh = invalidateParameters;
 
 function motorRpms(parameters) {
   if (!$("individualMotors").checked) return Array.from({
@@ -471,8 +488,10 @@ function ensureMotorState(parameters, reset = false) {
 
 function updateOutput(id, value) {
   const output = $(`${id}Value`);
-  if (output && outputConfig[id]) output.textContent = parameterUnits[id] ? quantity(value, parameterUnits[
-    id], ["dragArea", "batteryResistance"].includes(id) ? 3 : 2) : outputConfig[id](value);
+  if (output && outputConfig[id]) output.textContent = (parameterUnits[id] ? quantity(value, parameterUnits[
+    id], ["dragArea", "batteryResistance"].includes(id) ? 3 : 2) : outputConfig[id](value)) +
+    // 0.9.7.5 (plan small 34): the CAD part inside the drone mass is named next to it.
+    (id === "mass" && modelAddedKg > 0.0005 ? ` · CAD ${quantity(modelAddedKg, "kg", 3)}` : "");
 }
 
 function syncOutputs(parameters) {
@@ -569,6 +588,10 @@ function setStatus(parameters, result, peakWind) {
   } else if (result.icingRisk) {
     tone = "warning";
     text = "Возможное обледенение";
+  } else if (result.densityAltitude > 2500 && result.reserve < 40) {
+    // 0.9.7.5: thin air (high, hot or both) eats the thrust reserve.
+    tone = "warning";
+    text = "Редкий воздух: мало запаса тяги";
   } else if (result.reserve < 20 || peakWind > result.maxWind) {
     tone = "warning";
     text = "Малый запас";
@@ -927,11 +950,12 @@ function simulate(dt, parameters) {
   const relativeAngle = relative.windDirection * Math.PI / 180;
   const windX = dynamicResult.windForce * Math.cos(relativeAngle);
   const windY = dynamicResult.windForce * Math.sin(relativeAngle);
-  const response = Math.max(0.2, parameters.controlResponse + parameters.sensorLatency / 1000 + 0.5 /
-    parameters.controllerRate);
-  const kp = 1.15 / response;
-  const kd = 1.7 / Math.sqrt(response);
-  const ki = 0.14 / response;
+  // 0.9.7.5: the gains live in gust.js, so the single-gust test uses the same controller.
+  const {
+    kp,
+    kd,
+    ki
+  } = controllerGains(parameters);
   state.ix = Math.max(-25, Math.min(25, state.ix + state.x * dt));
   state.iy = Math.max(-25, Math.min(25, state.iy + state.y * dt));
   let controlX = -dynamicResult.mass * (kp * state.x + kd * state.vx + ki * state.ix);
@@ -1311,6 +1335,89 @@ const modelMaterials = {
   carbon: 1.6,
   aluminium: 2.7
 };
+// 0.9.7.5 (plan small 30): a small top and side view of the part after loading.
+function drawModelThumb(metres) {
+  const canvas = $("modelThumb");
+  const ctx = canvas?.getContext?.("2d");
+  if (!ctx || !metres?.length) return;
+  canvas.hidden = false;
+  const W = canvas.width,
+    H = canvas.height,
+    b = meshBounds(metres);
+  const css = getComputedStyle(document.documentElement);
+  ctx.fillStyle = css.getPropertyValue("--surface-2").trim() || "#16201d";
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = css.getPropertyValue("--accent").trim() || "#75f3c8";
+  ctx.globalAlpha = 0.35;
+  // Left: from above (x, z); right: from the side (x, y).
+  const views = [
+    [0, 2, 0],
+    [0, 1, W / 2]
+  ];
+  for (const [u, v, offset] of views) {
+    const span = Math.max(b.dimensions[u], b.dimensions[v], 1e-9),
+      s = (W / 2 - 12) / span;
+    const cu = (b.min[u] + b.max[u]) / 2,
+      cv = (b.min[v] + b.max[v]) / 2;
+    const step = Math.max(9, Math.floor(metres.length / 9 / 6000) * 9);
+    for (let i = 0; i + 8 < metres.length; i += step) {
+      ctx.beginPath();
+      for (let k = 0; k < 3; k++) {
+        const x = offset + W / 4 + (metres[i + 3 * k + u] - cu) * s,
+          y = H / 2 - (metres[i + 3 * k + v] - cv) * s;
+        k ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+      }
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+// 0.9.7.5 (plan medium 21): moments of inertia of the part (solid, its printed mass) and of the whole drone, and how
+// fast the motors can tilt it. With the box on, the time to tilt by 20° is added to the reaction of the controller.
+function updateModelInertia() {
+  const out = $("modelInertia");
+  if (!out) return;
+  const grams = state.modelGrams || 0;
+  const unit = state.model?.closed && grams > 0 ? state.modelInertiaUnit : null;
+  const kg = grams / 1000;
+  const part = unit && {
+    ...unit,
+    Ixx: unit.Ixx * kg,
+    Iyy: unit.Iyy * kg,
+    Izz: unit.Izz * kg
+  };
+  if (!part) {
+    out.textContent = "";
+    flightExtras.attitudeLag = 0;
+    return;
+  }
+  const p = getParameters(),
+    r = calculate(p);
+  const arm = (p.dronePreset === "custom" ? geometryFor(p).frameSize : p.frameSize) / 2000;
+  const counted = $("modelAddMass").checked;
+  const whole = droneInertia({
+    mass: p.mass,
+    batteryMass: p.batteryMass || 0,
+    payload: p.payload,
+    rotors: p.rotors,
+    arm,
+    part: counted ? part : null,
+    partMass: counted ? grams / 1000 : 0
+  });
+  const lag = tiltTime({
+    inertia: Math.max(whole.roll, whole.pitch),
+    maxThrust: r.hardwareMaxThrust,
+    hoverThrust: r.requiredThrust,
+    rotors: p.rotors,
+    arm
+  });
+  flightExtras.attitudeLag = Number.isFinite(lag) ? lag : 0;
+  out.textContent =
+    `Инерция детали: Ixx ${format(part.Ixx * 1e4, 1)} · Iyy ${format(part.Iyy * 1e4, 1)} · Izz ${format(part.Izz * 1e4, 1)} кг·см² (сплошная, ${format(grams, 0)} г). Весь дрон: крен ${format(whole.roll * 1e4, 0)} кг·см², рыскание ${format(whole.yaw * 1e4, 0)} кг·см²${counted ? "" : " (деталь не добавлена в массу)"}. Наклон на 20°: не быстрее ${format(lag, 2)} с.`;
+}
+
 function updateModelMass() {
   const out = $("modelMass");
   if (!out || !state.model) return;
@@ -1327,7 +1434,9 @@ function updateModelMass() {
   const shellCm3 = Math.min(volumeCm3, areaCm2 * wallMm / 10);
   const grams = density * (shellCm3 + infill * (volumeCm3 - shellCm3));
   const measurable = state.model.closed || state.model.badEdges < 50;
+  state.modelGrams = measurable ? grams : 0;
   setModelAddedMass(measurable && $("modelAddMass").checked ? grams / 1000 : 0);
+  updateModelInertia();
   out.textContent = measurable ?
     `Объём ${format(volumeCm3, 0)} см³ · поверхность ${format(areaCm2, 0)} см² · масса из этого материала ≈ ${format(grams, 0)} г. Стенки ${format(wallMm, 1)} мм сплошные, внутри заполнение. ${$("modelAddMass").checked ? "Масса добавлена к массе дрона и в список центра масс." : "В массу дрона не добавлена: включи флажок выше."}` :
     "Сетка не замкнута, объём посчитать нельзя.";
@@ -1402,6 +1511,13 @@ function refreshModel() {
     updateModelMass();
     flightScene.setModel(triangles, false, preview);
     airflowScene.setModel(triangles, $("meshCFD").checked, preview);
+    // 0.9.7.5: the same mesh for the CFD drag table; a picture of the part; its inertia.
+    flightExtras.mesh = $("meshCFD").checked ? triangles : null;
+    // The vertex buffer goes to a worker later on, so the inertia per kilogram is kept now.
+    state.modelInertiaUnit = state.model.closed ? meshInertia(metres, 1) : null;
+    drawModelThumb(metres);
+    $("modelStatus").dataset.tone = !state.model.closed ? "danger" : state.model.simplified ? "warning" : "ok";
+    updateModelInertia();
     if (reuseArea) {
       parameterCache = null;
       state.graphDirty = true;
@@ -1545,7 +1661,6 @@ for (const id of ["modelMaterial", "modelInfill", "modelWall"]) $(id).addEventLi
 $("modelAddMass").addEventListener("change", updateModelMass);
 // 0.97: the printed part can be added to the drone mass. The added amount is remembered, so a new estimate or a
 // removed model changes the drone mass by the difference only. The part also appears in the CG component list.
-let modelAddedKg = 0;
 function setModelAddedMass(kg) {
   const delta = kg - modelAddedKg;
   if (Math.abs(delta) < 5e-4 && !(kg === 0 && modelAddedKg !== 0)) return;
@@ -1561,10 +1676,46 @@ function setModelAddedMass(kg) {
   document.dispatchEvent(new CustomEvent("dwl-cad-mass", {
     detail: {
       kg: modelAddedKg,
-      name: state.model?.name || ""
+      name: state.model?.name || "",
+      position: cadMountPosition()
     }
   }));
 }
+// 0.9.7.5 (plan medium 20): where the part sits on the frame, for the centre of mass (mm, X forward, Y up).
+function cadMountPosition() {
+  const [length, width, height] = state.modelDimensionsMm || [0, 0, 0];
+  const frame = (getParameters().dronePreset === "custom" ? geometryFor(getParameters()).frameSize : getParameters().frameSize) || 500;
+  return ({
+    center: [0, 0, 0],
+    top: [0, Math.round(height / 2 + 30), 0],
+    bottom: [0, -Math.round(height / 2 + 40), 0],
+    front: [Math.round(frame / 4 + width / 4), 0, 0],
+    back: [-Math.round(frame / 4 + width / 4), 0, 0]
+  })[$("modelMount")?.value || "center"] || [0, 0, 0];
+}
+$("modelMount")?.addEventListener("change", () => document.dispatchEvent(new CustomEvent("dwl-cad-mount", {
+  detail: {
+    position: cadMountPosition()
+  }
+})));
+// 0.9.7.5 (plan small 31): quarter turns of the part.
+$("modelTurnLeft")?.addEventListener("click", () => {
+  $("modelYaw").value = String(((Number($("modelYaw").value) || 0) - 90 + 540) % 360 - 180);
+  refreshModel();
+});
+$("modelTurnRight")?.addEventListener("click", () => {
+  $("modelYaw").value = String(((Number($("modelYaw").value) || 0) + 90 + 540) % 360 - 180);
+  refreshModel();
+});
+$("modelTurnUp")?.addEventListener("click", () => {
+  const order = ["x", "y", "z"];
+  $("modelUp").value = order[(order.indexOf($("modelUp").value) + 1) % 3];
+  $("modelUp").dispatchEvent(new Event("change"));
+});
+$("modelInertiaUse")?.addEventListener("change", () => {
+  flightExtras.useInertia = $("modelInertiaUse").checked;
+  invalidateParameters();
+});
 $("modelSpan").addEventListener("change", () => {
   $("modelUnits").value = "fit";
   populateModelDimensions();
@@ -1689,7 +1840,7 @@ $("exportReport").addEventListener("click", () => {
   const matchingCFD = airflowScene.cfd.fieldKey === airflowScene.cfd.desiredKey && airflowScene.cfd
     .status === "ready";
   const report = {
-    version: "0.9.7-beta",
+    version: "0.9.7.5-beta",
     enduranceForecast: state.forecast,
     powerBudget: state.powerBudget,
     battery: state.battery,
@@ -1743,7 +1894,7 @@ $("exportReport").addEventListener("click", () => {
   }));
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = "drone-weather-lab-v0.9.7-beta-report.json";
+  anchor.download = "drone-weather-lab-v0.9.7.5-beta-report.json";
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
@@ -1847,6 +1998,11 @@ function updatePowerTelemetry(p, result, circuit) {
   setText($("controllerReading"), circuit.controllerPowered ?
     `${format(p.controllerRate, 0)} Hz · ${format(p.sensorLatency, 1)} ms` : "Контроллер без питания");
   setText($("atmosphereReading"), `${quantity(p.altitude, "m", 0)} · ${quantity(result.pressure / 100, "hpa", 1)}`);
+  // 0.9.7.5 (plan medium 3): the density altitude when the air is noticeably thinner (or thicker) than the
+  // standard atmosphere at this altitude.
+  const atmosphereNote = $("atmosphereReading")?.nextElementSibling;
+  if (atmosphereNote) setText(atmosphereNote, Math.abs(result.densityAltitude - p.altitude) > 300 ?
+    `Плотностная высота ${quantity(result.densityAltitude, "m", 0)}` : "Высота и давление");
 }
 
 const parameterHelp = {

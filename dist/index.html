@@ -11,13 +11,13 @@
   <main class="app-shell">
     <header class="topbar">
       <div>
-        <p class="eyebrow">DRONE WEATHER LAB <span class="release-tag">0.9.7 Beta</span></p>
+        <p class="eyebrow">DRONE WEATHER LAB <span class="release-tag">0.9.7.5 Beta</span></p>
         <h1>Drone Weather Lab</h1>
       </div>
       <div class="simulation-actions">
         <label class="unit-control">Язык<select id="language"><option value="ru">Русский</option><option value="en">English</option><option value="es">Español</option></select></label>
         <label class="unit-control">Единицы<select id="unitSystem"><option value="metric">Метрические</option><option value="imperial">Имперские</option></select></label>
-        <a id="downloadOffline" class="button" href="Drone-Weather-Lab-0.9.7-Beta.html" download>Скачать для запуска без установки</a>
+        <a id="downloadOffline" class="button" href="Drone-Weather-Lab-0.9.7.5-Beta.html" download>Скачать для запуска без установки</a>
         <button id="showShortcuts" class="button" type="button" aria-expanded="false" aria-controls="shortcutHelp">Клавиши <kbd>?</kbd></button>
         <button id="toggleSimulation" class="button button-primary" type="button">Пауза</button>
         <button id="resetSimulation" class="button" type="button">Сбросить</button>
@@ -30,7 +30,7 @@
       <p>Клавиши работают в русской и английской раскладке вне полей ввода. G и C тоже переключают графики и обтекание. R сохраняет батарею и моторы; Shift + R сбрасывает все настройки и CAD.</p>
     </section>
 
-    <div class="release-notice">0.9.7 · Рельеф, логи полётов и замеры</div>
+    <div class="release-notice">0.9.7.5 · Маршрут, шанс долететь, обледенение и снабжение лагеря</div>
     <nav class="mode-tabs" aria-label="Режим визуализации" role="tablist">
       <button class="mode-tab active" id="flightTab" type="button" role="tab" aria-selected="true" aria-controls="flightView" data-view="flight">Полёт</button>
       <button class="mode-tab" id="graphTab" type="button" role="tab" aria-selected="false" aria-controls="graphView" data-view="graph">Графики</button>
@@ -277,6 +277,8 @@
           <div class="control-body">
             <label class="control wide cad-drop" for="modelFile"><span>STL, OBJ или 3MF · до 64 МБ. Можно перетащить файл сюда или на сцену. Большие сетки упрощаются до 40 тыс. треугольников.</span><input id="modelFile" type="file" accept=".stl,.obj,.3mf"></label>
             <p id="modelStatus" class="control-hint wide" role="status">Файл остаётся на твоём устройстве. Экспортируй из CAD корпус и раму без винтов: они моделируются отдельно.</p>
+            <canvas id="modelThumb" class="model-thumb wide" width="320" height="120" hidden aria-label="Вид детали сверху и сбоку"></canvas>
+            <div class="model-turns wide"><button type="button" class="button" id="modelTurnLeft">↺ 90° вокруг вертикали</button><button type="button" class="button" id="modelTurnRight">↻ 90° вокруг вертикали</button><button type="button" class="button" id="modelTurnUp">Сменить ось «вверх» (X → Y → Z)</button></div>
             <label class="control wide" for="modelUnits"><span>Единицы исходного файла</span><select id="modelUnits"><option value="fit">Подогнать по размеру ниже</option><option value="mm">Миллиметры</option><option value="cm">Сантиметры</option><option value="m">Метры</option><option value="in">Дюймы</option><option value="manual">Свои размеры</option></select></label>
             <p id="modelSource" class="control-hint wide">STL и OBJ не задают надёжные единицы: выбери их вручную.</p>
             <label class="control" for="modelSpan"><span>Наибольший размер, мм</span><input id="modelSpan" type="number" min="20" max="2000" value="560" step="10"></label>
@@ -291,13 +293,16 @@
             <label class="control" for="modelInfill"><span>Заполнение, %</span><input id="modelInfill" type="number" min="5" max="100" value="100" step="5"></label>
             <label class="control" for="modelWall"><span>Стенки, мм</span><input id="modelWall" type="number" min="0" max="5" value="0.8" step="0.1"></label>
             <label class="check-control wide"><input id="modelAddMass" type="checkbox"> <span>Добавить массу детали к массе дрона</span></label>
+            <label class="control wide" for="modelMount"><span>Место крепления детали (центр масс)</span><select id="modelMount"><option value="center">В центре рамы</option><option value="top">Сверху</option><option value="bottom">Снизу</option><option value="front">Впереди</option><option value="back">Сзади</option></select></label>
             <p id="modelMass" class="control-hint wide"></p>
+            <p id="modelInertia" class="control-hint wide"></p>
+            <label class="check-control wide"><input id="modelInertiaUse" type="checkbox"> <span>Учитывать инерцию в реакции контроллера</span></label>
             <button id="resetModelTransform" type="button" class="button wide">Сбросить размеры и поворот CAD</button>
             <label class="check-control wide"><input id="cadDrag" type="checkbox" disabled> Брать площадь проекции из CAD</label>
             <p id="cadDragStatus" class="control-hint wide">Масса, коэффициент сопротивления и положение моторов задаются отдельно.</p>
             <label class="check-control wide"><input id="meshCFD" type="checkbox" disabled> Использовать сетку корпуса в CFD</label>
             <button id="removeModel" type="button" class="button wide" disabled>Вернуться к встроенному дрону</button>
-            <details class="inline-help wide"><summary>Как перенести модель из CAD?</summary><p>В Fusion, SolidWorks, FreeCAD или Blender экспортируй STL / OBJ. STEP и IGES напрямую не читаются. Выбери единицы файла и ось вверх. Длина, ширина и высота задаются до поворота; итоговые габариты показаны ниже. Для CFD нужна замкнутая сетка без дыр; очень тонкие детали могут исчезнуть на грубой сетке. Центры винтов пока задаёт выбранная типовая рама; масса, C𝒹 и характеристики моторов задаются вручную.</p></details>
+            <details class="inline-help wide"><summary>Как перенести модель из CAD?</summary><p>Fusion: правый щелчок по телу → «Сохранить как сетку» (Save As Mesh), формат 3MF или STL (двоичный), единицы мм, уточнение «Высокое». Onshape: правый щелчок по детали → «Экспорт», формат STL или 3MF, единицы мм, разрешение «Тонкое». SolidWorks: «Файл → Сохранить как → STL», в «Параметрах» единицы мм и качество «Высокое». 3MF хранит единицы сам, для STL выбери их ниже. </p><p>В Fusion, SolidWorks, FreeCAD или Blender экспортируй STL / OBJ. STEP и IGES напрямую не читаются. Выбери единицы файла и ось вверх. Длина, ширина и высота задаются до поворота; итоговые габариты показаны ниже. Для CFD нужна замкнутая сетка без дыр; очень тонкие детали могут исчезнуть на грубой сетке. Центры винтов пока задаёт выбранная типовая рама; масса, C𝒹 и характеристики моторов задаются вручную.</p></details>
           </div>
         </details>
       </aside>

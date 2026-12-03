@@ -1,13 +1,13 @@
-# Drone Weather Lab 0.9.7 Beta
+# Drone Weather Lab 0.9.7.5 Beta
 
-Terrain. A height map is loaded around the forecast place, and the wind over ridges and hills is sped up the way it is in the mountains. Behind a steep crest the program warns about turbulence.
+A route on the map. Points are set by clicking or loaded from GPX, the terrain is taken into account, and every leg shows its energy and charge. The program finds the point of no return and warns about the vortex ring on landing.
 
-Also in this version: 3MF assemblies from Bambu and Prusa, protection against damaged archives, a propeller model by blade element theory (beta, checked against UIUC wind tunnel data), undo with Ctrl+Z and clear messages when the forecast service fails. In CFD, a rotor disk that misses the grid no longer stops the calculation.
+Chance to arrive: 1000 flights over 31 weather members from the Open-Meteo ensemble. You see which share of flights comes back with the reserve and what hurts most. There is also a flight window by hour and the ECMWF, GFS and ICON models side by side.
 
-The presets are checked against measurements: the hexacopter propeller is now the measured T-MOTOR P21 × 6.3 (thrust within 0.71% of the table instead of +23%, hover 545 W instead of 616), and the racer is fitted to the whole T5147 table.
+Also in this version: icing and snow (rough model), density altitude, supply of a camp with a carrier octocopter, a sling load and two-motor failures for hexacopters and octocopters. A drag table from CFD and inertia from the CAD model now go into the flight model.
 
-Plus: a propeller and motor database with sources, Kv selection and a motor efficiency map, import of T-MOTOR tables and UIUC files, charging time, battery preheating and your own discharge curve. ArduPilot .bin and PX4 .ulg logs open in the program: power, RPM and battery voltage against the model.
+Fixed: a cold battery gives less charge, old ArduPilot logs are read, empty forecast values are no longer taken as zero, and damaged saved data no longer stops the page.
 
-Not done: the model does not take capacity away from a cold battery, and logs were checked on public samples, not on flights of these drones.
+Not done: the route wind is the same along the whole route, the point of no return does not count ice on the way back, and the model is still not checked against flights of these drones.
 
-Download the ZIP, unzip it and open Drone-Weather-Lab-0.9.7-Beta.html.
+Download the ZIP, unzip it and open Drone-Weather-Lab-0.9.7.5-Beta.html.

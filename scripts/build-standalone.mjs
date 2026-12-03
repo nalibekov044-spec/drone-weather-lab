@@ -15,7 +15,8 @@ function bundle(entry, offline = false) {
     source = source.replace(importPattern, (_, names, specifier) => {
       const target = path.posix.normalize(path.posix.join(path.posix.dirname(name), specifier));
       const key = visit(target);
-      return `const { ${names.trim()} } = ${key};\n`;
+      // 0.9.7.5: `import { a as b }` becomes `const { a: b }`.
+      return `const { ${names.trim().replace(/\b([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)/g, '$1: $2')} } = ${key};\n`;
     });
     if (offline) source = source.replace(/new Worker\(new URL\("\.\/(cfd-worker|mesh-worker)\.js",\s*import\.meta\.url\),\s*\{\s*type:\s*"module"\s*\}\)/g, (_, worker) => `createOfflineWorker("${worker}.js")`);
     const exports = [];
@@ -49,6 +50,6 @@ html = html.replace(/<a id="(?:downloadOffline|downloadWindows)"[^>]*>[^<]*<\/a>
 html = html.replace('<link rel="stylesheet" href="styles.css">', () => `<style>${fs.readFileSync(path.join(root, 'dist/styles.css'), 'utf8')}</style>`);
 html = html.replace('<script type="module" src="app.js"></script>', () => `<script>${app.replace(/<\/script/gi, '<\\/script')}</script>`);
 if (/<script[^>]+src=|<link[^>]+stylesheet|import\.meta/.test(html)) throw new Error('External runtime dependency remains');
-fs.writeFileSync(path.join(out, 'Drone-Weather-Lab-0.9.7-Beta.html'), html);
-fs.writeFileSync(path.join(out, 'dist', 'Drone-Weather-Lab-0.9.7-Beta.html'), html);
+fs.writeFileSync(path.join(out, 'Drone-Weather-Lab-0.9.7.5-Beta.html'), html);
+fs.writeFileSync(path.join(out, 'dist', 'Drone-Weather-Lab-0.9.7.5-Beta.html'), html);
 console.log(`Standalone HTML built: ${Buffer.byteLength(html)} bytes; two embedded calculation workers.`);

@@ -242,3 +242,33 @@ export function terrainEstimate(grid, windFromDeg, heightAgl) {
     profile
   };
 }
+
+// Shaded relief with 100 m contour lines, light from the north-west (0.97 terrain card; 0.9.7.5 route map too).
+export function shadeRelief(g, W, H, reach, lo, hi, ctx) {
+  const image = ctx.createImageData(W, H),
+    span = Math.max(1, hi - lo);
+  const m = 2 * reach / Math.min(W, H);
+  for (let py = 0; py < H; py++)
+    for (let px = 0; px < W; px++) {
+      const x = (px - W / 2) * m,
+        y = (H / 2 - py) * m;
+      const z = heightAt(g, x, y),
+        east = heightAt(g, x + m, y),
+        south = heightAt(g, x, y - m);
+      const dx = east - heightAt(g, x - m, y),
+        dy = heightAt(g, x, y + m) - south;
+      const nx = -dx / (2 * m),
+        ny = -dy / (2 * m),
+        len = Math.hypot(nx, ny, 1);
+      const light = Math.max(0, (-nx * 0.5 + ny * 0.5 + 0.7071) / len);
+      const t = (z - lo) / span;
+      const contour = Math.floor(z / 100) !== Math.floor(east / 100) || Math.floor(z / 100) !== Math.floor(south / 100);
+      const k2 = contour ? 0.55 : 0.45 + 0.75 * light;
+      const i = (py * W + px) * 4;
+      image.data[i] = Math.min(255, (60 + 120 * t) * k2);
+      image.data[i + 1] = Math.min(255, (90 + 100 * t) * k2);
+      image.data[i + 2] = Math.min(255, (80 + 110 * t) * k2);
+      image.data[i + 3] = 255;
+    }
+  return image;
+}

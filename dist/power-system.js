@@ -106,11 +106,50 @@ export function openCircuitCellVoltage(soc, chemistry = "lipo") {
   return points.at(-1)[1];
 }
 
+// 0.9.7.5: a cold cell cannot give all of its charge: the electrolyte and the electrodes slow down, and the voltage
+// under load reaches the cut-off earlier. The share it can still give, by the temperature of the cells (rough: it
+// also depends on the current). LiFePO4 follows Bressan et al. (Batteries 11, 439, 2025: 15% less near −10 °C, 35%
+// less near −20 °C); for LiPo and Li-ion cells the same order, as typical cell data show. The charge comes back when
+// the pack warms up again, in flight or before it.
+const COLD_ACCESS = {
+  lifepo4: [
+    [-30, 0.35],
+    [-20, 0.65],
+    [-10, 0.85],
+    [0, 0.92],
+    [15, 1]
+  ],
+  default: [
+    [-30, 0.4],
+    [-20, 0.65],
+    [-10, 0.85],
+    [0, 0.95],
+    [15, 1]
+  ]
+};
+export function coldAccess(temperature, chemistry = "lipo") {
+  // Own keys only: a chemistry name like "constructor" must not reach Object.prototype.
+  const table = Object.prototype.hasOwnProperty.call(COLD_ACCESS, chemistry) ? COLD_ACCESS[chemistry] : COLD_ACCESS
+    .default;
+  if (!(temperature < table.at(-1)[0])) return 1;
+  if (temperature <= table[0][0]) return table[0][1];
+  for (let i = 1; i < table.length; i++)
+    if (temperature <= table[i][0]) {
+      const [t0, a0] = table[i - 1], [t1, a1] = table[i];
+      return a0 + (a1 - a0) * (temperature - t0) / (t1 - t0);
+    }
+  return 1;
+}
+
 export function batteryCircuit(p, state = initialBattery(p), requestedPower = 0) {
   const chemistry = chemistryCurve(p.batteryChemistry);
   const seriesScale = batterySeries(p);
   const capacityAh = p.capacity / 1000 * clamp((p.batteryHealth ?? 100) / 100, 0.1, 1);
-  const openVoltage = seriesScale * openCircuitCellVoltage(state.soc, p.batteryChemistry);
+  // 0.9.7.5: the charge out of reach while the cells are cold, in % of the capacity; the voltage curve is read over
+  // the charge that is still within reach.
+  const coldLocked = (1 - coldAccess(state.temperature, p.batteryChemistry)) * 100;
+  const reachable = Math.max(0, (state.soc - coldLocked) / Math.max(1e-9, 1 - coldLocked / 100));
+  const openVoltage = seriesScale * openCircuitCellVoltage(reachable, p.batteryChemistry);
   const coldFactor = Math.exp(clamp((20 - state.temperature) * 0.025, -0.35, 1.5));
   const resistance = Math.max(0, p.batteryResistance) * coldFactor * (2 - clamp((p.batteryHealth ?? 100) /
     100, 0.1, 1));
@@ -122,7 +161,7 @@ export function batteryCircuit(p, state = initialBattery(p), requestedPower = 0)
   let currentLimit = Math.max(0, currentRating);
   if (resistance > 1e-12) currentLimit = Math.min(currentLimit, sourceVoltage / (2 * resistance), Math.max(0,
     (sourceVoltage - cutoffVoltage) / resistance));
-  if (state.soc <= 0 || state.temperature >= 75 || sourceVoltage <= cutoffVoltage) currentLimit = 0;
+  if (state.soc <= coldLocked + 1e-9 || state.temperature >= 75 || sourceVoltage <= cutoffVoltage) currentLimit = 0;
   const maximumPower = Math.max(0, currentLimit * (sourceVoltage - resistance * currentLimit));
   const deliveredPower = Math.min(Math.max(0, requestedPower), maximumPower);
   const root = Math.sqrt(Math.max(0, sourceVoltage ** 2 - 4 * resistance * deliveredPower));
@@ -150,6 +189,7 @@ export function batteryCircuit(p, state = initialBattery(p), requestedPower = 0)
     cells: seriesScale,
     nominalVoltage: seriesScale * chemistry.nominal,
     voltageSag: openVoltage - terminalVoltage,
+    coldLocked,
     feasible: requestedPower <= maximumPower + 1e-6 && state.soc > 0 && terminalVoltage >= cutoffVoltage -
       1e-6,
     controllerPowered: state.soc > 0 && maximumPower >= (p.avionicsPower ?? 18) && terminalVoltage >= (p

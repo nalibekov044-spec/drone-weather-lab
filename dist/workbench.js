@@ -58,6 +58,9 @@ import {
 import {
   installLab097
 } from './lab-097.js';
+import {
+  installLab0975
+} from './lab-0975.js';
 const $ = id => document.getElementById(id);
 const escape = s => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 const L = s => getLanguage() === 'en' ? s : (labText[s]?.[getLanguage() === 'es' ? 1 : 0] || s);
@@ -224,7 +227,7 @@ export function installWorkbench(api) {
   // Battery editing is cell-based; application always installs a fresh pack.
   let packs = read('dwl-packs', []);
   if (!Array.isArray(packs)) packs = [];
-  packs = packs.slice(0, 20).filter(p => {
+  packs = packs.filter(p => p && typeof p === 'object' && typeof p.name === 'string').slice(0, 20).filter(p => {
     try {
       buildPack(p);
       return true;
@@ -498,8 +501,15 @@ export function installWorkbench(api) {
       name: `CAD · ${String(e.detail.name || '').slice(0, 40)}`,
       kind: 'cad',
       mass: Math.min(30, kg),
-      position: [0, 0, 0]
+      position: Array.isArray(e.detail.position) ? [...e.detail.position] : [0, 0, 0]
     });
+    renderComponents();
+  });
+  // 0.9.7.5: the place of the CAD part chosen next to the model moves its row in the list.
+  document.addEventListener('dwl-cad-mount', e => {
+    const c = components.find(item => item.kind === 'cad');
+    if (!c || !Array.isArray(e.detail?.position)) return;
+    c.position = [...e.detail.position];
     renderComponents();
   });
   $('ledgerBattery').addEventListener('click', () => {
@@ -883,9 +893,10 @@ export function installWorkbench(api) {
   });
 
   // Local projects keep user input; imported CAD meshes are deliberately not duplicated.
+  // 0.9.7.5: damaged storage (a number, a string, null entries) no longer stops the page.
   let projects = read('dwl-projects', []);
   if (!Array.isArray(projects)) projects = [];
-  projects = projects.slice(0, 12);
+  projects = projects.filter(p => p && typeof p === 'object' && !Array.isArray(p)).slice(0, 12);
   let telemetry = [],
     lastSample = -Infinity;
   $('historyView').innerHTML =
@@ -975,7 +986,7 @@ export function installWorkbench(api) {
     projects.forEach((p, i) => {
       const o = document.createElement('option');
       o.value = i;
-      o.textContent = p.name || 'Project';
+      o.textContent = typeof p.name === 'string' && p.name ? p.name.slice(0, 60) : 'Project';
       $('projectSlots').append(o);
     });
     const index = projects.findIndex(p => p.name === selectedName);
@@ -1124,6 +1135,7 @@ export function installWorkbench(api) {
     };
     const swaps = batterySwaps();
     telemetryLayout = drawLineChart($('telemetryCanvas'), {
+      source: L('Source: this simulation session'),
       series: [{
         points
       }],
@@ -1502,11 +1514,20 @@ export function installWorkbench(api) {
     escape,
     fmt
   });
+  // 0.9.7.5: the 0.98 plan (route, chance to arrive, icing, supply, CAD in flight).
+  const lab975 = installLab0975(api, {
+    L,
+    k,
+    toast,
+    escape,
+    fmt
+  });
   document.addEventListener('languagechange', () => {
     refreshLanguage();
     lab.refreshLanguage();
     lab95.refreshLanguage();
     lab97.refreshLanguage();
+    lab975.refreshLanguage();
   });
   refreshLanguage();
   let lastUI = -Infinity,
@@ -1515,6 +1536,7 @@ export function installWorkbench(api) {
     tick(now, render = true) {
       lab.tick(now, render);
       lab97?.tick?.(now, render);
+      lab975?.tick?.(now, render);
       if (render) lab95.tick(now, state);
       if (state.t < lastSample) {
         telemetry = [];

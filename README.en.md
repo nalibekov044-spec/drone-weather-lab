@@ -1,42 +1,40 @@
-# Drone Weather Lab 0.9.7 Beta
+# Drone Weather Lab 0.9.7.5 Beta
 
 [Русский](README.md) · [Español](README.es.md)
 
 [![Tests](https://github.com/nalibekov044-spec/drone-weather-lab/actions/workflows/tests.yml/badge.svg)](https://github.com/nalibekov044-spec/drone-weather-lab/actions/workflows/tests.yml)
 
-The simulator shows how wind, altitude, propellers, motors and the battery affect a multicopter. 0.9.7 adds terrain, a propeller and motor database, ArduPilot and PX4 flight logs and battery tools.
+The simulator shows how wind, altitude, propellers, motors and the battery affect a multicopter. 0.9.7.5 holds everything planned for 0.98: a route with the point of no return, the chance to arrive from forecast ensembles, icing, supply of a camp and your own CAD model in flight.
 
 ## Run it
 
-Unzip the archive and open **Drone-Weather-Lab-0.9.7-Beta.html**, or `Start.cmd` on Windows. Nothing needs to be installed. If the browser does not run the calculations from a local file, run `python scripts/start.py`.
+Unzip the archive and open **Drone-Weather-Lab-0.9.7.5-Beta.html**, or `Start.cmd` on Windows. Nothing needs to be installed. If the browser does not run the calculations from a local file, run `python scripts/start.py`.
 
-## What is new in 0.9.7
+## What is new in 0.9.7.5
 
-- **Terrain.** A 6 × 6 km height grid is loaded around the forecast place (Copernicus, 90 m). You get a map with the wind arrow and a height profile. Over ridges, hills and escarpments the wind is sped up by the Taylor and Lee (1984) guidelines. Behind a steep crest the program warns about turbulence and does not reduce the wind.
-- **Weather.** The age of the forecast is shown. Without internet the last forecast of the same place is used. Wind is also given in km/h and knots. Changing the time does not download the forecast again. When the service refuses or sends data in an unexpected format, the program says so instead of asking you to check the internet.
-- **CAD.** 3MF assemblies from Bambu Studio and PrusaSlicer, protection against damaged archives and zip bombs, and part mass with solid walls that can be added to the drone.
-- **Propeller by blade element theory (beta).** It is checked against UIUC wind tunnel data and switched on in the propeller settings. It is off by default.
-- **CFD.** A rotor disk that misses the grid no longer stops the calculation. Convergence is measured on the last step. Vorticity is computed next to the walls too.
-- **Presets checked against measurements.** The hexacopter propeller is now the measured T-MOTOR P21 × 6.3: thrust matches the table within 0.71% on average instead of being 23% too high. Hover takes 545 W instead of 616. The racer is fitted to the whole T5147 table from 20 to 100% throttle; its thrust is off by 3.3% on average.
-- **Propellers and motors.** A database of 7 propellers and 4 motors with sources, a Kv card and a motor efficiency map. T-MOTOR tables and UIUC files open in the validation tab as they are.
-- **Battery.** Wh/kg next to the mass, charging time, preheating before a cold flight and your own discharge curve.
-- **Flight logs.** ArduPilot .bin and PX4 .ulg: power, RPM, battery voltage against the model and a pack resistance fitted to the log. Betaflight opens as CSV. The reader was compared with pyulog and pymavlink on their public sample files.
-- **Comfort.** Undo and redo (Ctrl+Z), marks on changed settings, saved places, an About window, a mode for weak computers, a phone layout and values under the pointer on every chart.
+- **Route.** Points are set on the map or loaded from GPX. Each point has its own height above the ground, speed, payload and hover time. With the relief loaded, the drone keeps its height above the ground and climbs over a ridge. Time, energy and charge are given for every leg, with the wind of the settings.
+- **Takeoff, landing and the point of no return.** Climb and descent follow momentum theory. A fast vertical descent gives a vortex ring warning. Ground effect is included. The point of no return is the farthest point from which the drone still gets home with the reserve.
+- **Best speed and a gust.** The airspeed for the longest flight and for the longest distance, in still air, into the wind and with it. Separately: how the drone holds one sharp gust, how far it drifts and whether the tilt is enough.
+- **Chance to arrive.** 31 weather members from the Open-Meteo ensemble and 1000 flights along the route. You get the share of flights that come back with the reserve, the main cause of failures and what would help. Also a flight window by hour and the ECMWF, GFS and ICON models side by side.
+- **Icing and snow.** A rough model. The icing class comes from temperature, humidity and precipitation, and the card shows after how many minutes the drone can no longer hover. Snow on the frame is added mass. Density altitude is shown next to the air density.
+- **Supply of a camp.** How much cargo the drone takes to the last point of the route and how many trips are needed. A carrier octocopter with supply drones, sling load swing and two-motor failures for hexacopters and octocopters.
+- **Your CAD model in flight.** A drag table from CFD by wind direction and tilt goes into the flight model. Inertia is computed from the mesh. A mount point for the part, a thumbnail and turns by 90°. Every chart has PNG export, wheel zoom and its data source.
+- **Fixed.** A cold battery now gives less charge: the camera quadcopter hovers 37.3 min at −20 °C and 43.6 min at 20 °C. Old ArduPilot logs with CURR messages are read. Empty forecast values no longer become zero; a missing wind used to read as calm. Damaged saved data no longer stops the page. At 1024 px the drone type list is no longer cut. A check in a real browser runs in CI.
+
+Details: `docs/CHANGES-0.9.7.5.md`.
+
+## What came in 0.9.7
+
+- **Terrain, logs and measurements.** A height grid around the forecast place with wind speed-up over ridges, a propeller and motor database, ArduPilot and PX4 logs. The presets were checked against T-MOTOR measurements.
 
 Details: `docs/CHANGES-0.9.7.md`.
 
-## What came in 0.96.0
-
-- **Wind at the flight height.** The wind comes from the forecast levels at 10, 80, 120 and 180 m. Pressure and temperature are lifted to the flight height too.
-
-Details: `docs/CHANGES-0.96.0.md` (in Russian).
-
 ## Limits
 
-The model is checked against bench tables and wind tunnel data, not against a flight of these drones. Logs were checked on public samples, not on our own flights. The model does not take capacity away from a cold battery; the preheating card only states the measured loss. Thermal values are illustrative. The forecast and the terrain need the internet; everything else works offline.
+The model is checked against bench tables and wind tunnel data, not against a flight of these drones. The route wind is the same along the whole route, and terrain speed-up is not applied to it. The point of no return does not count ice on the way back. The chance to arrive leaves out icing and the energy spent on gusts. Icing, snow and the cold battery are rough; thermal values are illustrative. The forecast and the terrain need the internet; everything else works offline.
 
 ## Checks
 
-`node scripts/verify-all.mjs` runs all 18 checks. Results are in `docs/VERIFICATION-0.9.7.md`, numbers in `verification-v097.json`. All checks pass. That does not prove there are no bugs.
+`node scripts/verify-all.mjs` runs all 19 checks. Results are in `docs/VERIFICATION-0.9.7.5.md`, numbers in `verification-v0975.json`. `node scripts/verify-browser.mjs` opens the page in Chromium in three languages. All checks pass. That does not prove there are no bugs.
 
 Rebuild the HTML: `node scripts/build-standalone.mjs` (Node 22 or 24).

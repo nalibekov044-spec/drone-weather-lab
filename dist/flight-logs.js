@@ -108,6 +108,7 @@ export function parseDataflash(buffer) {
     view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const formats = new Map();
   const wanted = {
+    CURR: [],
     BAT: [],
     BATT: [],
     ESC: [],
@@ -145,7 +146,8 @@ export function parseDataflash(buffer) {
       skipped++;
       continue;
     }
-    const list = wanted[f.name];
+    // Own keys only: a message named like an Object method must not reach Object.prototype.
+    const list = Object.prototype.hasOwnProperty.call(wanted, f.name) ? wanted[f.name] : null;
     if (list) {
       const record = {};
       let offset = i + 3;
@@ -162,6 +164,18 @@ export function parseDataflash(buffer) {
     i += f.length;
   }
   if (!formats.size) throw Error('log-format');
+  // 0.9.7.5: very old logs (ArduCopter 3.2 and earlier) keep the battery in CURR, often in hundredths of a volt
+  // and of an ampere; a pack above 100 V is not a drone pack, so such values are divided by 100.
+  if (!wanted.BAT.length && !wanted.BATT.length && wanted.CURR.length) {
+    const volts = wanted.CURR.map(r => r.Volt).filter(Number.isFinite).sort((a, b) => a - b);
+    const centi = volts.length && volts[Math.floor(volts.length / 2)] > 100;
+    wanted.BATT = wanted.CURR.map(r => ({
+      ...r,
+      Volt: centi ? r.Volt / 100 : r.Volt,
+      Curr: centi ? r.Curr / 100 : r.Curr
+    }));
+    wanted.legacy = true;
+  }
   const battery = wanted.BAT.length ? wanted.BAT.filter(r => !r.Inst) : wanted.BATT;
   if (battery.length < 3) throw Error('log-battery');
   // Older logs count time in milliseconds (TimeMS).
@@ -175,7 +189,7 @@ export function parseDataflash(buffer) {
   })).filter(r => Number.isFinite(r.time) && Number.isFinite(r.voltage) && r.voltage > 0 && Number.isFinite(r.current));
   // A monitor that measures only the voltage writes 0 A all the time.
   if (rows.length >= 3 && rows.every(r => r.current === 0)) throw Error('log-current');
-  const used = [battery === wanted.BATT ? 'BATT' : 'BAT'];
+  const used = [wanted.legacy ? 'CURR' : battery === wanted.BATT ? 'BATT' : 'BAT'];
   if (attach(rows, wanted.ESC.map(r => ({
       time: toSeconds(r),
       instance: r.Instance,
@@ -333,7 +347,8 @@ export function parseULog(buffer) {
       });
     } else if (type === 'D') {
       const sub = subscriptions.get(view.getUint16(start, true));
-      const list = sub && !sub.multi ? wanted[sub.name] : null;
+      const list = sub && !sub.multi && Object.prototype.hasOwnProperty.call(wanted, sub.name) ? wanted[sub.name] :
+        null;
       if (list) {
         const lay = layout(sub.name);
         if (size - 2 >= lay.dataSize && size - 2 <= lay.size) list.push(decode(lay, start + 2));

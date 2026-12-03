@@ -5,7 +5,7 @@ import {
   elevationUrls,
   assembleHeights,
   terrainEstimate,
-  heightAt
+  shadeRelief as shade
 } from './terrain.js';
 import {
   windModifiers,
@@ -37,7 +37,9 @@ export function installTerrain(h) {
   const say = text => $('v97TerrainStatus').textContent = text;
   try {
     const cached = JSON.parse(localStorage.getItem(CACHE));
-    if (cached?.heights?.length === cached.n * cached.n) grid = {
+    // 0.9.7.5: a damaged saved grid (text instead of heights, no spacing) is ignored instead of giving NaN wind.
+    if (Array.isArray(cached?.heights) && Number.isInteger(cached.n) && cached.n >= 3 && cached.heights.length === cached.n * cached.n &&
+      cached.heights.every(Number.isFinite) && cached.spacing > 0 && Number.isFinite(cached.lat) && Number.isFinite(cached.lon)) grid = {
       ...cached,
       heights: Float64Array.from(cached.heights)
     };
@@ -147,36 +149,6 @@ export function installTerrain(h) {
   });
 
   let relief = null;
-
-  // Shaded relief with 100 m contour lines, light from the north-west.
-  function shade(g, W, H, reach, lo, hi, ctx) {
-    const image = ctx.createImageData(W, H),
-      span = Math.max(1, hi - lo);
-    const m = 2 * reach / Math.min(W, H);
-    for (let py = 0; py < H; py++)
-      for (let px = 0; px < W; px++) {
-        const x = (px - W / 2) * m,
-          y = (H / 2 - py) * m;
-        const z = heightAt(g, x, y),
-          east = heightAt(g, x + m, y),
-          south = heightAt(g, x, y - m);
-        const dx = east - heightAt(g, x - m, y),
-          dy = heightAt(g, x, y + m) - south;
-        const nx = -dx / (2 * m),
-          ny = -dy / (2 * m),
-          len = Math.hypot(nx, ny, 1);
-        const light = Math.max(0, (-nx * 0.5 + ny * 0.5 + 0.7071) / len);
-        const t = (z - lo) / span;
-        const contour = Math.floor(z / 100) !== Math.floor(east / 100) || Math.floor(z / 100) !== Math.floor(south / 100);
-        const k2 = contour ? 0.55 : 0.45 + 0.75 * light;
-        const i = (py * W + px) * 4;
-        image.data[i] = Math.min(255, (60 + 120 * t) * k2);
-        image.data[i + 1] = Math.min(255, (90 + 100 * t) * k2);
-        image.data[i + 2] = Math.min(255, (80 + 110 * t) * k2);
-        image.data[i + 3] = 255;
-      }
-    return image;
-  }
 
   function colors() {
     const css = getComputedStyle(document.documentElement);

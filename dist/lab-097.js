@@ -32,7 +32,7 @@ import {
 for (const [key, value] of Object.entries(v097LabText))
   if (!(key in labText)) labText[key] = value;
 
-export const VERSION = '0.9.7';
+export const VERSION = '0.9.7.5';
 
 // Values of a drone type: the base values with the type's own values on top.
 export function presetValues(key) {
@@ -261,11 +261,13 @@ export function installLab097(api, h) {
   const projectsGroup = document.createElement('optgroup');
   projectsGroup.label = L('My projects');
   const listProjects = () => {
-    const projects = read('dwl-projects', []);
+    // The same list as the project slots in the records tab: plain objects only, at most 12.
+    const stored = read('dwl-projects', []);
+    const projects = (Array.isArray(stored) ? stored : []).filter(p => p && typeof p === 'object' && !Array.isArray(p)).slice(0, 12);
     projectsGroup.replaceChildren(...projects.map((p, i) => {
       const o = document.createElement('option');
       o.value = `project:${i}`;
-      o.textContent = String(p?.name || `${L('Project')} ${i + 1}`).slice(0, 60);
+      o.textContent = (typeof p.name === 'string' && p.name ? p.name : `${L('Project')} ${i + 1}`).slice(0, 60);
       return o;
     }));
     if (projects.length && !projectsGroup.isConnected) preset?.append(projectsGroup);

@@ -22,10 +22,10 @@ const toHalf = v => {
 };
 
 // old: the layout of older firmware (time in milliseconds, no battery instance) plus a half-precision speed.
-export function dataflashLog(rows, { old = false } = {}) {
+export function dataflashLog(rows, { old = false, legacy = false } = {}) {
   const parts = [];
   const fmt = (type, name, format, labels) => {
-    const sizes = { Q: 8, B: 1, f: 4, i: 4, I: 4, g: 2 };
+    const sizes = { Q: 8, B: 1, f: 4, i: 4, I: 4, g: 2, h: 2 };
     const length = 3 + [...format].reduce((s, c) => s + sizes[c], 0);
     const m = new Uint8Array(89);
     m.set([0xa3, 0x95, 0x80, type, length]);
@@ -33,7 +33,7 @@ export function dataflashLog(rows, { old = false } = {}) {
     parts.push(m);
   };
   const msg = (type, format, values) => {
-    const sizes = { Q: 8, B: 1, f: 4, i: 4, I: 4, g: 2 };
+    const sizes = { Q: 8, B: 1, f: 4, i: 4, I: 4, g: 2, h: 2 };
     const payload = [...format].reduce((s, c) => s + sizes[c], 0);
     const buf = new ArrayBuffer(3 + payload), view = new DataView(buf);
     view.setUint8(0, 0xa3); view.setUint8(1, 0x95); view.setUint8(2, type);
@@ -46,11 +46,13 @@ export function dataflashLog(rows, { old = false } = {}) {
       else if (c === 'i') view.setInt32(o, Math.round(v), true);
       else if (c === 'I') view.setUint32(o, Math.round(v), true);
       else if (c === 'g') view.setUint16(o, toHalf(v), true);
+      else if (c === 'h') view.setInt16(o, Math.round(v), true);
       o += sizes[c];
     });
     parts.push(new Uint8Array(buf));
   };
-  fmt(10, 'BAT', old ? 'Iff' : 'QBff', old ? 'TimeMS,Volt,Curr' : 'TimeUS,Inst,Volt,Curr');
+  if (legacy) fmt(15, 'CURR', 'Ihh', 'TimeMS,Volt,Curr');
+  else fmt(10, 'BAT', old ? 'Iff' : 'QBff', old ? 'TimeMS,Volt,Curr' : 'TimeUS,Inst,Volt,Curr');
   fmt(11, 'ESC', 'QBi', 'TimeUS,Instance,RPM');
   fmt(12, 'GPS', old ? 'QBg' : 'QBf', 'TimeUS,I,Spd');
   fmt(13, 'CTUN', 'Qf', 'TimeUS,Alt');
@@ -58,7 +60,8 @@ export function dataflashLog(rows, { old = false } = {}) {
   const start = 7_000_000;
   for (const r of rows) {
     const us = start + r.time * 1e6;
-    if (old) msg(10, 'Iff', [us / 1000, r.voltage, r.current]);
+    if (legacy) msg(15, 'Ihh', [us / 1000, r.voltage * 100, r.current * 100]);
+    else if (old) msg(10, 'Iff', [us / 1000, r.voltage, r.current]);
     else {
       msg(10, 'QBff', [us, 0, r.voltage, r.current]);
       msg(10, 'QBff', [us, 1, 99, 99]); // a second battery monitor, ignored
