@@ -35,6 +35,6 @@ The model is checked against bench tables and wind tunnel data, not against a fl
 
 ## Checks
 
-`node scripts/verify-all.mjs` runs all 19 checks. Results are in `docs/VERIFICATION-0.9.7.5.md`, numbers in `verification-v0975.json`. `node scripts/verify-browser.mjs` opens the page in Chromium in three languages. All checks pass. That does not prove there are no bugs.
+`node scripts/verify-all.mjs` runs all 19 checks. Results are in `docs/VERIFICATION-0.9.7.5.md`, numbers are written to `artifacts/verification`. `node scripts/verify-browser.mjs` opens the page in Chromium in three languages. All checks pass. That does not prove there are no bugs.
 
 Rebuild the HTML: `node scripts/build-standalone.mjs` (Node 22 or 24).

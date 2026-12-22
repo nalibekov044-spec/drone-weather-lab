@@ -24,7 +24,7 @@ node --experimental-vm-modules scripts/verify-ui.mjs --offline
 node --experimental-vm-modules scripts/verify-standalone.mjs
 ```
 
-Все 14 запусков завершились с кодом 0. Протоколы: `verification-logs/v092-run-*.log`. Протоколы 0.91 перенесены в `verification-logs/historical-0.91/`. Старые сценарии перезаписывают свои JSON-отчёты; в архив положены отчёты прежних версий без изменений, новый отчёт лежит в `../verification-v092.json`.
+Все 14 запусков завершились с кодом 0. Протоколы: `verification-logs/v092-run-*.log`. Протоколы 0.91 перенесены в `verification-logs/historical-0.91/`. Старые сценарии перезаписывают свои JSON-отчёты; в архив положены отчёты прежних версий без изменений, новый отчёт лежит в `artifacts/verification/verification-v092.json` (создаётся при запуске проверок).
 
 Единственная правка старых тестов: `verify-ui.mjs` теперь ожидает 8 строк в таблице A/B (добавлена «Тяга / вес») и 5 столбцов (добавлен «Итог для B»).
 

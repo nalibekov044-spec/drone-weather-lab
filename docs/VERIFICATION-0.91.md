@@ -19,7 +19,7 @@ node --experimental-vm-modules scripts/verify-ui.mjs --offline
 node --experimental-vm-modules scripts/verify-standalone.mjs
 ```
 
-Все перечисленные проверки завершились успешно. Предупреждение Node о VM Modules относится к тестовому загрузчику. Протоколы текущего запуска: `verification-logs/v091-*.log`. JSON-отчёты старых сценариев могут содержать историческое название версии; новый отчёт лежит в `../verification-v091.json`. Протоколы прежнего релиза перенесены в `verification-logs/historical-0.9/`.
+Все перечисленные проверки завершились успешно. Предупреждение Node о VM Modules относится к тестовому загрузчику. Протоколы текущего запуска: `verification-logs/v091-*.log`. JSON-отчёты старых сценариев могут содержать историческое название версии; новый отчёт лежит в `artifacts/verification/verification-v091.json` (создаётся при запуске проверок). Протоколы прежнего релиза перенесены в `verification-logs/historical-0.9/`.
 
 ## Новые численные проверки
 

@@ -1,6 +1,7 @@
 *.tar.gz
 *.zip
 artifacts/
+/verification*.json
 __pycache__/
 *.pyc
 node_modules/

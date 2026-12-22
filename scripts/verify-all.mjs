@@ -5,11 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const root = path.resolve(import.meta.dirname, '..');
-// 0.9.7 (bug 19): the older checks still write their result files when they run. Those files are the archived results
-// of their own releases, so they are put back exactly as they were; only the current release's file is rewritten.
-const current = 'verification-v0975.json';
-const archived = fs.readdirSync(root).filter(name => /^verification(-v\d+)?\.json$/.test(name) && name !== current)
-  .map(name => [name, fs.readFileSync(path.join(root, name))]);
+// The result files of the checks are not kept in git: after the run they are moved to artifacts/verification.
+const results = path.join(root, 'artifacts', 'verification');
 const checks = [
   'verify.mjs', 'verify-v06.mjs', 'verify-v07.mjs', 'verify-v08.mjs', 'verify-v085.mjs', 'verify-v087.mjs',
   'verify-v088.mjs', 'verify-v089.mjs', 'verify-v090.mjs', 'verify-v091.mjs', 'verify-v092.mjs', 'verify-v093.mjs',
@@ -30,6 +27,8 @@ for (const name of checks) {
     console.log(`FAILED  ${name} (${seconds} s)\n${(run.stderr || run.stdout).split('\n').slice(0, 20).join('\n')}`);
   }
 }
-for (const [name, content] of archived) fs.writeFileSync(path.join(root, name), content);
+fs.mkdirSync(results, { recursive: true });
+for (const name of fs.readdirSync(root).filter(name => /^verification.*\.json$/.test(name)))
+  fs.renameSync(path.join(root, name), path.join(results, name));
 console.log(failed.length ? `${failed.length} of ${checks.length} checks failed.` : `All ${checks.length} checks passed.`);
 process.exit(failed.length ? 1 : 0);

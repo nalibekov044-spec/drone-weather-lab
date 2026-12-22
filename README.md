@@ -35,6 +35,6 @@
 
 ## Проверки
 
-`node scripts/verify-all.mjs` запускает все 19 проверок. Результаты описаны в `docs/VERIFICATION-0.9.7.5.md`, числа лежат в `verification-v0975.json`. `node scripts/verify-browser.mjs` открывает страницу в Chromium на трёх языках. Все проверки проходят. Это не доказывает, что ошибок нет совсем.
+`node scripts/verify-all.mjs` запускает все 19 проверок. Результаты описаны в `docs/VERIFICATION-0.9.7.5.md`, числа после запуска лежат в `artifacts/verification`. `node scripts/verify-browser.mjs` открывает страницу в Chromium на трёх языках. Все проверки проходят. Это не доказывает, что ошибок нет совсем.
 
 Пересобрать HTML: `node scripts/build-standalone.mjs` (Node 22 или 24).

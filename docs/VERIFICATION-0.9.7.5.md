@@ -1,7 +1,7 @@
 # Verification of 0.9.7.5 Beta
 
 `node scripts/verify-all.mjs` runs 19 checks; all pass. The new one is `scripts/verify-v0975.mjs`, its numbers are in
-`verification-v0975.json`. `node scripts/verify-browser.mjs` (Playwright and Chromium) checks the built page in a real
+`artifacts/verification/verification-v0975.json` after a run. `node scripts/verify-browser.mjs` (Playwright and Chromium) checks the built page in a real
 browser; GitHub Actions runs it after the other checks. Passing checks do not prove there are no bugs.
 
 ## verify-v0975.mjs

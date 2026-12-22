@@ -81,7 +81,7 @@
 
 ## Проверка
 
-`scripts/verify-v094.mjs`, результаты в `verification-v094.json`. Подробно: `VERIFICATION-0.94.md`.
+`scripts/verify-v094.mjs`, результаты в `artifacts/verification/verification-v094.json`. Подробно: `VERIFICATION-0.94.md`.
 
 ## Что важно понимать
 

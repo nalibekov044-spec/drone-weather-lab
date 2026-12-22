@@ -21,6 +21,13 @@ jobs:
           node-version: '24'
       - name: Run all checks
         run: node scripts/verify-all.mjs
+      - name: Keep the numbers of the checks
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification
+          path: artifacts/verification
+          if-no-files-found: ignore
       # 0.9.7.5 (bug 20): the interface in a real browser.
       - name: Build the standalone page
         run: node scripts/build-standalone.mjs

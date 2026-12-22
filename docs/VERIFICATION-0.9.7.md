@@ -1,6 +1,6 @@
 # Verification of 0.9.7 Beta
 
-Run everything with `node scripts/verify-all.mjs`. All 18 scripts pass. The 0.9.7 numbers are in `verification-v097.json`.
+Run everything with `node scripts/verify-all.mjs`. All 18 scripts pass. The 0.9.7 numbers are written to `artifacts/verification/verification-v097.json`.
 
 ## What `scripts/verify-v097.mjs` checks
 
